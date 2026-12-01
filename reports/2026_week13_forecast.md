@@ -13,24 +13,24 @@ How to read the numbers:
 - **Win probability source**: the margin distribution, anchored to the spread market when there is one. Moneyline betting rows are anchored to the moneyline market instead, built without the priced book and excluding ties, so they can differ by a point or two; each game section states the difference.
 - **Basis**: *market-informed* = book-independent market reference moved by the model's calibrated edge; *team ratings only* = no market line was available (wider intervals); *market reference only* = ratings were incomplete, so the model added nothing.
 
-Uncertainty: **ok (fast)**; method `ubb-1`, scheme `season`, 100 replicates, seed 20261009, level 90%, training rows `0d36d377bf52b003`, 14s. Model version `6a266cf`. Data: schedule and consensus lines retrieved 2026-12-01T02:11:31Z (cached); prediction completed 2026-12-01T02:12:34Z (UTC).
+Uncertainty: **ok (fast)**; method `ubb-1`, scheme `season`, 100 replicates, seed 20261009, level 90%, training rows `4350d882fa564d08`, 28s. Model version `a32278e`. Data: schedule and consensus lines retrieved 2026-12-01T16:24:02Z; prediction completed 2026-12-01T16:24:40Z (UTC).
 
 | Game | Kickoff | Basis | Predicted winner | Home win (CI) | Away win (CI) | Tie | Margin, home - away (90% PI) | Total (90% PI) | Missing inputs |
 |---|---|---|---|---|---|---|---|---|---|
 | KC @ LA | Fri 12/04 01:15Z | market-informed (spread); nflverse consensus line (untimed) | **KC** 54.4% | 45.0% (44.3%-45.6%) | 54.4% (53.8%-55.0%) | 0.6% | -1.5 (-23 to +20) | 43.7 (23 to 66) | 4 |
-| BUF @ NE | Sun 12/06 21:25Z | market-informed (spread); nflverse consensus line (untimed) | **BUF** 79.1% | 20.4% (19.4%-21.5%) | 79.1% (78.0%-80.2%) | 0.5% | -10.7 (-32 to +10) | 43.2 (22 to 65) | 4 |
-| CAR @ MIN | Sun 12/06 21:25Z | team ratings only; no market line | **MIN** 72.4% | 72.4% (70.3%-74.4%) | 27.1% (25.1%-29.1%) | 0.5% | +8.0 (-13 to +30) | 42.4 (21 to 65) | 4 |
-| CIN @ CLE | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **CIN** 73.9% | 25.6% (24.7%-26.6%) | 73.9% (72.8%-74.8%) | 0.5% | -8.4 (-30 to +12) | 42.6 (22 to 65) | 4 |
-| DET @ ATL | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **DET** 67.0% | 32.4% (31.6%-33.1%) | 67.0% (66.3%-67.8%) | 0.6% | -5.8 (-28 to +15) | 53.1 (32 to 76) | 4 |
-| GB @ NO | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **GB** 73.2% | 26.2% (25.2%-27.3%) | 73.2% (72.2%-74.2%) | 0.5% | -8.1 (-30 to +12) | 44.5 (23 to 67) | 4 |
-| HOU @ PIT | Mon 12/07 01:20Z | market-informed (spread); nflverse consensus line (untimed) | **HOU** 57.4% | 42.0% (41.3%-42.6%) | 57.4% (56.8%-58.0%) | 0.6% | -2.5 (-24 to +18) | 40.6 (20 to 63) | 4 |
-| JAX @ CHI | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **CHI** 62.4% | 62.4% (61.5%-63.2%) | 37.0% (36.1%-37.9%) | 0.6% | +4.2 (-17 to +26) | 48.2 (27 to 71) | 4 |
-| LAC @ TB | Sun 12/06 18:00Z | team ratings only; no market line | **TB** 82.2% | 82.2% (79.9%-84.2%) | 17.4% (15.4%-19.7%) | 0.4% | +12.4 (-8 to +34) | 39.7 (19 to 62) | 4 |
-| MIA @ DEN | Sun 12/06 21:05Z | market-informed (spread); nflverse consensus line (untimed) | **DEN** 86.8% | 86.8% (86.0%-87.6%) | 12.8% (12.1%-13.6%) | 0.3% | +14.8 (-6 to +36) | 36.0 (15 to 57) | 4 |
-| PHI @ ARI | Sun 12/06 21:05Z | market-informed (spread); nflverse consensus line (untimed) | **PHI** 66.0% | 33.4% (32.7%-34.1%) | 66.0% (65.4%-66.7%) | 0.6% | -5.4 (-27 to +15) | 38.3 (17 to 60) | 4 |
-| SF @ NYG | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **SF** 69.1% | 30.3% (29.5%-31.1%) | 69.1% (68.3%-69.9%) | 0.6% | -6.5 (-28 to +14) | 46.3 (25 to 68) | 4 |
-| WAS @ TEN | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **WAS** 67.7% | 31.7% (30.9%-32.6%) | 67.7% (66.8%-68.5%) | 0.6% | -6.0 (-28 to +14) | 49.0 (27 to 71) | 4 |
-| DAL @ SEA | Tue 12/08 01:15Z | market-informed (spread); nflverse consensus line (untimed) | **SEA** 72.2% | 72.2% (71.3%-73.0%) | 27.3% (26.5%-28.1%) | 0.5% | +7.7 (-13 to +30) | 52.2 (30 to 74) | 4 |
+| BUF @ NE | Sun 12/06 21:25Z | market-informed (spread); nflverse consensus line (untimed) | **BUF** 79.1% | 20.5% (19.4%-21.6%) | 79.1% (78.0%-80.1%) | 0.5% | -10.6 (-32 to +10) | 43.2 (22 to 65) | 4 |
+| CAR @ MIN | Sun 12/06 21:25Z | market-informed (spread); nflverse consensus line (untimed) | **MIN** 71.2% | 71.2% (70.3%-72.1%) | 28.2% (27.3%-29.1%) | 0.5% | +7.4 (-14 to +29) | 43.7 (23 to 66) | 4 |
+| CIN @ CLE | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **CIN** 74.0% | 25.5% (24.4%-26.6%) | 74.0% (72.8%-75.2%) | 0.5% | -8.4 (-30 to +12) | 43.2 (22 to 65) | 4 |
+| DET @ ATL | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **DET** 67.2% | 32.2% (31.4%-33.0%) | 67.2% (66.4%-68.0%) | 0.6% | -5.8 (-28 to +15) | 53.1 (31 to 76) | 4 |
+| GB @ NO | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **GB** 73.2% | 26.3% (25.3%-27.3%) | 73.2% (72.2%-74.2%) | 0.5% | -8.1 (-30 to +12) | 44.5 (23 to 67) | 4 |
+| HOU @ PIT | Mon 12/07 01:20Z | market-informed (spread); nflverse consensus line (untimed) | **HOU** 57.8% | 41.6% (41.1%-42.1%) | 57.8% (57.3%-58.2%) | 0.6% | -2.6 (-24 to +18) | 40.6 (20 to 63) | 4 |
+| JAX @ CHI | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **CHI** 62.3% | 62.3% (61.5%-63.1%) | 37.1% (36.3%-37.9%) | 0.6% | +4.1 (-17 to +26) | 47.4 (26 to 70) | 4 |
+| LAC @ TB | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **TB** 73.7% | 73.7% (72.6%-74.8%) | 25.8% (24.7%-26.8%) | 0.5% | +8.3 (-12 to +30) | 40.8 (20 to 63) | 4 |
+| MIA @ DEN | Sun 12/06 21:05Z | market-informed (spread); nflverse consensus line (untimed) | **DEN** 86.9% | 86.9% (86.1%-87.8%) | 12.7% (11.9%-13.6%) | 0.3% | +14.8 (-6 to +36) | 36.0 (15 to 57) | 4 |
+| PHI @ ARI | Sun 12/06 21:05Z | market-informed (spread); nflverse consensus line (untimed) | **PHI** 66.1% | 33.3% (32.6%-34.0%) | 66.1% (65.4%-66.8%) | 0.6% | -5.5 (-27 to +15) | 38.5 (18 to 60) | 4 |
+| SF @ NYG | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **SF** 70.6% | 28.8% (28.0%-29.6%) | 70.6% (69.8%-71.4%) | 0.5% | -7.1 (-29 to +14) | 46.4 (26 to 69) | 4 |
+| WAS @ TEN | Sun 12/06 18:00Z | market-informed (spread); nflverse consensus line (untimed) | **WAS** 67.7% | 31.7% (30.9%-32.6%) | 67.7% (66.9%-68.5%) | 0.6% | -6.0 (-28 to +14) | 47.9 (27 to 70) | 4 |
+| DAL @ SEA | Tue 12/08 01:15Z | market-informed (spread); nflverse consensus line (untimed) | **SEA** 72.2% | 72.2% (71.3%-73.0%) | 27.3% (26.5%-28.1%) | 0.5% | +7.7 (-13 to +30) | 52.5 (31 to 75) | 4 |
 
 Missing inputs (the forecast does not use them; the betting rules may):
 

@@ -1,0 +1,24 @@
+{
+  "schedule_scores_lines": {
+    "url": "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv",
+    "retrieved_utc": "2026-11-26T04:48:07Z (cached)",
+    "last_modified": null,
+    "latest_result_in_data": "2026-11-30"
+  },
+  "odds_api": {
+    "url": "https://api.the-odds-api.com/v4/sports/americanfootball_nfl/odds?apiKey=***",
+    "retrieved_utc": "2026-12-01T16:46:46Z",
+    "last_modified": null,
+    "quota": {
+      "x-requests-used": "6",
+      "x-requests-remaining": "494",
+      "x-requests-last": "3"
+    }
+  },
+  "injury_reports": {
+    "url": "https://github.com/nflverse/nflverse-data/releases/download/injuries/injuries_2026.parquet",
+    "retrieved_utc": "2026-11-26T04:48:10Z (cached)",
+    "last_modified": "Wed, 25 Nov 2026 17:59:53 GMT",
+    "latest_week_in_data": 12
+  }
+}
