@@ -13,7 +13,75 @@ pip install -r requirements.txt       # requires Python 3.11+ (uses tomllib)
 python -m unittest discover tests     # regression tests
 ```
 
-## Weekly workflow
+## Quick start: copy-paste commands (Windows PowerShell)
+
+Run everything from the repo folder (in VS Code: Terminal → New Terminal). None of these
+commands spend Odds API credits, and none place orders.
+
+**1. Once, to set up**
+
+```powershell
+python -m pip install -r requirements.txt     # Python 3.11+
+python -m unittest discover tests             # should end with "OK"
+python run.py verify-log                      # every line should say OK
+```
+
+**2. Once, to record every game automatically** (a daily 08:00 task; it records the games
+kicking off in the next 24 h, then exits; see [Recording in-game prices](#recording-in-game-prices-python--m-polymarketrun-record))
+
+```powershell
+$action   = New-ScheduledTaskAction -Execute "$PWD\tools\record_task.cmd"
+$trigger  = New-ScheduledTaskTrigger -Daily -At 8:00am
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -WakeToRun -ExecutionTimeLimit (New-TimeSpan -Hours 23)
+Register-ScheduledTask -TaskName "nfl-record" -Action $action -Trigger $trigger -Settings $settings
+```
+
+Check, test or remove it:
+
+```powershell
+Get-ScheduledTask -TaskName "nfl-record"                       # State: Ready (or Running on game days)
+Start-ScheduledTask -TaskName "nfl-record"                     # run it now (exits at once if no game is within 24 h)
+Get-Content logs\record_task.log -Tail 30                      # what the last run did
+Unregister-ScheduledTask -TaskName "nfl-record" -Confirm:$false   # remove it
+```
+
+The PC must be on and signed in, and set not to sleep during games ("Sleep: Never" while
+plugged in). `-WakeToRun` wakes it for the 08:00 start only.
+
+**3. Each week, after Monday night's game** (replace `14` with the coming week)
+
+```powershell
+python run.py forecast --week 14                       # game forecasts (free); records them
+python -m polymarket.run paper --week 14 --dry-run     # Polymarket decisions; records nothing
+python -m polymarket.run paper --week 14               # same, recorded to the paper ledger
+```
+
+A forecast is recorded only when the code under `nflmodel/` and `run.py` is committed.
+nflverse posts the consensus lines a few days before the games. Until then the forecasts
+say "team ratings only" and every Polymarket decision is PASS.
+
+**4. On game days, without the scheduled task** (leave the terminal open until it exits)
+
+```powershell
+python -m polymarket.run record                                  # every game in the next 24 h
+python -m polymarket.run record --week 14 --game 2026_14_MIN_NE  # one game
+```
+
+Stop it at any time with Ctrl+C. Files written so far are kept and marked incomplete.
+
+**5. After the games**
+
+```powershell
+python -m polymarket.run settle      # settle paper trades: P&L, ROI, Brier, calibration
+python -m polymarket.run ticks       # recorded games: rows, errors, gaps, hashes
+python run.py verify-log             # all logs and tick files intact
+git add logs snapshots reports; if (Test-Path ticks) { git add ticks }
+git commit -m "Record week 14 forecasts, paper trades and in-game prices"
+```
+
+Commit on a working branch (`git branch --show-current`), never on `main`.
+
+## Weekly workflow (all commands)
 
 ```bash
 python run.py check-live              # is the live odds feed configured and usable? (writes nothing)
@@ -27,6 +95,8 @@ python run.py grade --season 2026 --weeks 5-8      # forecasts, recommendations 
 python run.py verify-log              # integrity check of all hash-chained logs
 python -m polymarket.run paper        # Polymarket US paper decisions for this week (see below)
 python -m polymarket.run settle       # settle paper trades; P&L, ROI, Brier, calibration
+python -m polymarket.run record       # record in-game Polymarket prices for games in the next 24 h (read-only)
+python -m polymarket.run ticks        # list recorded in-game price files, check their hashes
 python run.py validate                # out-of-sample validation (about 6 minutes)
 python run.py compare-models          # legacy vs model vs market-only probabilities, dev seasons
 python run.py validate-forecasts      # out-of-sample check of forecasts and their intervals (dev seasons)
@@ -681,14 +751,11 @@ supplies the `game_id`. Game state (score, clock, down) is not recorded live.
 nflverse play-by-play has each play's wall-clock time (`time_of_day`), so the
 prices can be lined up with plays after the game.
 
-Run it on a schedule (Windows; not installed for you). It starts daily at 08:00
-local, records everything kicking off in the next 24 h, and exits. Task
-Scheduler's default "do not start a new instance" stops two recorders from
-running at once. The computer must stay awake through the games.
-
-```powershell
-schtasks /Create /TN "nfl-record" /SC DAILY /ST 08:00 /TR "\"C:\path\to\nfl-betting-model\tools\record_task.cmd\""
-schtasks /Query /TN "nfl-record"      # check;  schtasks /Delete /TN "nfl-record" /F  to remove
-```
+Run it on a schedule with the commands in [Quick start](#quick-start-copy-paste-commands-windows-powershell),
+step 2 (not installed for you). The task starts daily at 08:00 local, records
+everything kicking off in the next 24 h, and exits; output goes to
+`logs/record_task.log` (gitignored). `-MultipleInstances IgnoreNew` stops two
+recorders from running at once, and `-StartWhenAvailable` runs a missed start as
+soon as the PC is back on. The computer must stay awake through the games.
 
 Bet only what you can afford to lose.
