@@ -81,6 +81,16 @@ git commit -m "Record week 14 forecasts, paper trades and in-game prices"
 
 Commit on a working branch (`git branch --show-current`), never on `main`.
 
+**Optional: live trading (real money, by hand only).** See
+[Live trading](#live-trading-real-money-python--m-polymarketrun-live---mode-live) first.
+
+```powershell
+python -m polymarket.run live --week 14                 # plan: what would be sent; sends nothing
+python -m polymarket.run live --week 14 --mode live     # real orders after every check and your typed confirmation
+New-Item KILL                                           # emergency stop for new orders (delete KILL to resume)
+python -m polymarket.run live-cancel                    # cancel all resting live orders
+```
+
 ## Weekly workflow (all commands)
 
 ```bash
@@ -94,7 +104,9 @@ python run.py coverage --season 2026 --weeks 5-8   # which slate games have hori
 python run.py grade --season 2026 --weeks 5-8      # forecasts, recommendations and wagers, graded separately
 python run.py verify-log              # integrity check of all hash-chained logs
 python -m polymarket.run paper        # Polymarket US paper decisions for this week (see below)
-python -m polymarket.run settle       # settle paper trades; P&L, ROI, Brier, calibration
+python -m polymarket.run settle       # settle paper and live trades; side by side, plus Brier and calibration
+python -m polymarket.run live         # live order plan (sends nothing); --mode live = REAL ORDERS, by hand only
+python -m polymarket.run live-cancel  # cancel all resting live orders; live-reset clears a loss-limit lockout
 python -m polymarket.run record       # record in-game Polymarket prices for games in the next 24 h (read-only)
 python -m polymarket.run ticks        # list recorded in-game price files, check their hashes
 python run.py validate                # out-of-sample validation (about 6 minutes)
@@ -590,11 +602,11 @@ into the history and flagged `legacy`.
 
 ## Polymarket US paper trading (`polymarket/`)
 
-Paper only: it compares `python run.py forecast` output with **Polymarket US**
-(the CFTC-regulated exchange: `gateway.polymarket.us` / `api.polymarket.us`, via
-the official `polymarket-us` SDK). It never uses the international
-Polymarket CLOB/Gamma API and it cannot place orders (`python -m polymarket.run
-live` always refuses).
+It compares `python run.py forecast` output with **Polymarket US** (the
+CFTC-regulated exchange: `gateway.polymarket.us` / `api.polymarket.us`, via the
+official `polymarket-us` SDK). It never uses the international Polymarket
+CLOB/Gamma API. Paper mode places no orders. Real orders exist only in live
+mode, run by hand: see [Live trading](#live-trading-real-money-python--m-polymarketrun-live---mode-live).
 
 ### Setup
 
@@ -757,5 +769,80 @@ everything kicking off in the next 24 h, and exits; output goes to
 `logs/record_task.log` (gitignored). `-MultipleInstances IgnoreNew` stops two
 recorders from running at once, and `-StartWhenAvailable` runs a missed start as
 soon as the PC is back on. The computer must stay awake through the games.
+
+### Live trading (real money: `python -m polymarket.run live --mode live`)
+
+**Real orders with real money.** Run by hand only; nothing schedules it. The
+model has **no demonstrated edge** over the market (OL1 failed; every paper
+run so far passed), so treat live mode as a small, capped experiment.
+
+**One-time setup.** Create API keys in your Polymarket US account and put them
+in `.env` in the repo folder (gitignored; never committed, printed or logged):
+
+```
+POLYMARKET_KEY_ID=...
+POLYMARKET_PRIVATE_KEY=...      # the base64 Ed25519 private key
+```
+
+**Each time** (after `python run.py forecast --week N`):
+
+```powershell
+python -m polymarket.run live --week 14                 # plan: shows the orders, sends nothing (no keys needed)
+python -m polymarket.run live --week 14 --mode live     # REAL ORDERS, after every gate below
+python -m polymarket.run live-cancel                    # cancel all of your resting live orders now
+python -m polymarket.run settle                         # fills, settlements; paper and live side by side
+```
+
+**The orders**
+* Limit, **post-only**: each order joins the best bid of the team it buys, so it
+  never takes liquidity and pays the maker fee (0; the taker fee does not apply).
+  It may fill partly or not at all.
+* Each order expires on the exchange `live_cancel_minutes_before_kickoff` (30)
+  minutes before kickoff, and every live run also cancels any of your orders
+  still resting inside that window.
+* `orders.preview` runs right before every order. The order is aborted if the
+  previewed market, side, price, quantity, time in force or expiry differ from
+  the request, or if the previewed maker fee is not 0 (or is not reported).
+* **Away team only for now.** Buying the home team is a `BUY_SHORT` order, and the
+  price convention for short orders has not been checked against a real order.
+  Home-side edges are listed as passed until that is verified (`SHORT_SIDE_VERIFIED`
+  in `polymarket/live.py`, a reviewed code change).
+* **No double orders.** The API has no client order ID, so each order gets a
+  deterministic key (season, week, game, side) that is written to the ledger
+  *before* the order is sent. A key is never sent twice. A failed send is never
+  retried: the next run checks the exchange's open orders and positions first.
+  A market where the exchange shows any order or position is not traded again.
+
+**Gates for `--mode live`, in order**: no `KILL` file; no loss-limit lockout; API
+keys present; `verify-log` passes; reconciliation with the exchange; buying
+power covers the total; then the full order list and total $ at risk, and you
+must type the exact phrase shown (for example `PLACE 2 ORDERS $3.40`).
+
+**Limits** (`[polymarket]` in `settings.toml`; the ceilings below are code, so
+settings can only lower them):
+
+```toml
+[polymarket]
+live_bankroll = 100.0                  # $, separate from the paper bankroll (ceiling 100)
+live_kelly_fraction = 0.25             # ceiling 0.25
+live_max_trade_fraction = 0.02         # one order <= 2% of the bankroll (ceiling)
+live_max_week_exposure_fraction = 0.10 # open exposure per NFL week <= 10% (ceiling)
+live_daily_loss_limit_fraction = 0.05  # settled loss in the last 24 h >= 5%: lockout (ceiling)
+live_weekly_loss_limit_fraction = 0.10 # settled loss in the last 7 days >= 10%: lockout (ceiling)
+live_max_orders_per_run = 5            # ceiling 5
+live_cancel_minutes_before_kickoff = 30   # at least 5
+```
+
+* **Lockout:** when a loss limit is reached, every new order is refused until
+  you review and run `python -m polymarket.run live-reset` (type `RESET LOCKOUT`).
+  The same losses do not lock again; a new loss over the limit does.
+* **Kill switch:** create a file named `KILL` in the repo folder
+  (`New-Item KILL`) to stop all new orders, including in the middle of a run.
+  Delete it to trade again. It is gitignored.
+
+**Ledger:** `logs/polymarket_live.jsonl`, hash-chained and checked by
+`verify-log`. It records every intent, preview problem, order, fill (including
+partial fills), cancel, reconciliation, error, lockout and settlement. Paper
+trades stay in `logs/polymarket_paper.jsonl`; `settle` reports both side by side.
 
 Bet only what you can afford to lose.

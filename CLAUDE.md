@@ -25,8 +25,10 @@ Main CLI: `run.py` (see its docstring and README "Weekly workflow"). Things to k
   of play-by-play takes minutes.
 - `--now <UTC ISO>` replays a run at a simulated time. Simulated runs record nothing.
 
-Polymarket US paper trading: `python -m polymarket.run paper [--week N] [--dry-run] | settle | live`
-(`live` always refuses). In-game price recorder (read-only): `python -m polymarket.run record
+Polymarket US paper trading: `python -m polymarket.run paper [--week N] [--dry-run] | settle`.
+LIVE trading (real money): `python -m polymarket.run live [--week N]` plans only; `--mode live` places orders
+after every gate (polymarket/live.py). Never run `--mode live`, `live-cancel` or `live-reset` yourself: the user
+runs live mode by hand, and it is never scheduled. In-game price recorder (read-only): `python -m polymarket.run record
 [--week N] [--game ID] [--start-now --max-minutes M --out DIR --log FILE]` and `ticks`. For trial
 runs pass `--out`/`--log` pointing outside the repo so nothing lands in the real log.
 
@@ -49,7 +51,7 @@ and bets.
 
 **Recording discipline (`store.py`).** Every log in `logs/*.jsonl` is append-only and hash-chained
 (`store.append` / `store.verify`). `append` refuses a broken chain. Never edit, rewrite or reorder
-these files, and add any new log to `cmd_verify_log` in `run.py`. A recorded run also writes
+these files, and add any new log to `log_paths()` in `polymarket/integrity.py`. A recorded run also writes
 `snapshots/<run_id>/` with its exact inputs: `schedule_rows.csv` holds the consensus moneylines,
 which are *not* in `game_forecasts.jsonl`. A run is recorded only for live games, without `--now`, and
 when `track.model_version()` shows no uncommitted changes under `nflmodel/` or `run.py`. So commit
@@ -64,6 +66,8 @@ Logs:
 - `weather_forecasts.jsonl`: archived weather forecasts
 - `paper_forecasts.jsonl`: the OL1-paper experiment
 - `polymarket_paper.jsonl`: Polymarket paper trading, kept separate from OL1-paper
+- `polymarket_live.jsonl`: LIVE orders: intents (written before sending), previews, orders, fills, cancels,
+  reconciliations, errors, lockouts, settlements
 - `polymarket_ticks.jsonl`: one record per finished in-game tick file (`ticks/<run_id>/<game_id>.jsonl.gz`)
   with its SHA-256; `verify-log` also re-hashes the files
 
@@ -98,7 +102,12 @@ Edge and trading rules:
 - Edge = `p_win + 0.5·p_tie − price − 0.0695·p(1−p)`. Fees use banker's rounding to the cent.
 - Matching never guesses. Unmatched games are logged.
 - No paper trade without a consensus line.
-- Order placement is a hard-refusal stub.
+- Live orders: limit, post-only, good-till kickoff minus `live_cancel_minutes_before_kickoff`, away side only
+  (`SHORT_SIDE_VERIFIED` in live.py). A deterministic key per (season, week, game, side) lives in the live
+  ledger (the API has no client order ID); a failed create is never retried, only reconciled.
+- Live limits: `live_*` keys in `[polymarket]`; the ceilings are code (`LIVE_HARD_MAX` in polymarket/config.py)
+  and settings can only lower them. `KILL` in the repo root stops all new orders.
+- The list of logs for verify-log is `polymarket/integrity.py` (live mode checks the same list).
 
 ## Conventions
 

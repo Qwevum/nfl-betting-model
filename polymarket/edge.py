@@ -27,6 +27,15 @@ def taker_fee(contracts: float, price: float, coefficient: float) -> float:
     return float(exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
 
 
+MAKER_FEE_BPS = 0   # makers pay no fee (docs.polymarket.us/fees); live.py aborts if a preview disagrees
+
+
+def maker_fee(contracts: float, price: float) -> float:
+    """Fee on a post-only (maker) fill: zero. The live preview check compares this assumption with
+    the exchange's previewed maker commission and aborts the order if they differ."""
+    return 0.0
+
+
 def edge_per_contract(payout: float, price: float, coefficient: float, contracts: float | None = None) -> float:
     """E - p - fee per contract. Without `contracts` the unrounded fee rate is used (screening);
     with it, the rounded fee for that order size (final check)."""

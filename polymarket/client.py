@@ -4,13 +4,13 @@ Only Polymarket US hosts are used: the public gateway (gateway.polymarket.us) fo
 and the authenticated API (api.polymarket.us) for account endpoints. The paper flow needs only
 public data, so it never loads credentials.
 
-Credentials (needed only by authenticated endpoints, none of which this package calls yet):
+Credentials (needed only by the authenticated endpoints that live trading uses):
   POLYMARKET_KEY_ID       the API key id
   POLYMARKET_PRIVATE_KEY  the base64 Ed25519 private key, passed to the SDK as `secret_key`
 read from the environment or from `.env` at the repo root (gitignored). Values are never
 printed, logged or stored: Credentials.__repr__ hides them and redact() scrubs any text.
 
-Live trading is disabled: place_order() always refuses, whatever is configured.
+Orders are placed only by polymarket/live.py, behind its safety gates (see that module).
 """
 from __future__ import annotations
 
@@ -25,10 +25,6 @@ PRIVATE_KEY_VAR = "POLYMARKET_PRIVATE_KEY"
 GATEWAY = "https://gateway.polymarket.us"
 API = "https://api.polymarket.us"
 PAGE = 100
-
-
-class LiveTradingDisabled(RuntimeError):
-    pass
 
 
 class NotSettled(LookupError):
@@ -155,8 +151,38 @@ def settlement(client, slug: str) -> float:
     return float(v)
 
 
-# ---------------------------------------------------------------- live trading
+# ---------------------------------------------------------------- authenticated (live trading)
+# Used only by polymarket/live.py, after its safety gates. The client must be made with
+# make_client(authenticated=True, max_retries=0): the SDK never retries POSTs, and with 0 it does
+# not retry reads either, so every request the ledger sees happened exactly once.
 
-def place_order(*_args, **_kwargs):
-    """Hard refusal. Live order placement is not implemented and must not be reachable."""
-    raise LiveTradingDisabled("Live trading is disabled in this build: paper mode only. No order was sent.")
+def balances(client) -> dict:
+    """The account's USD balance record (first entry of /v1/account/balances)."""
+    bals = (_call(client.account.balances) or {}).get("balances") or []
+    return bals[0] if bals else {}
+
+
+def open_orders(client, slugs: list[str] | None = None) -> list[dict]:
+    return (_call(client.orders.list, {"slugs": slugs} if slugs else None) or {}).get("orders") or []
+
+
+def positions(client, slug: str | None = None) -> dict[str, dict]:
+    return (_call(client.portfolio.positions, {"market": slug} if slug else None) or {}).get("positions") or {}
+
+
+def preview_order(client, request: dict) -> dict:
+    return (_call(client.orders.preview, {"request": request}) or {}).get("order") or {}
+
+
+def create_order(client, request: dict) -> dict:
+    """POST /v1/orders exactly once. Never retried here or by the SDK; on any failure the outcome
+    is unknown and live.py reconciles against open orders and positions before anything else."""
+    return _call(client.orders.create, request) or {}
+
+
+def get_order(client, order_id: str) -> dict:
+    return (_call(client.orders.retrieve, order_id) or {}).get("order") or {}
+
+
+def cancel_order(client, order_id: str, slug: str) -> None:
+    _call(client.orders.cancel, order_id, {"marketSlug": slug})

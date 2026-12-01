@@ -1210,20 +1210,12 @@ def cmd_void(args):
 
 
 def cmd_verify_log(args):
-    bad = False
-    from nflmodel import experiment
-    from nflmodel import paper
-    from polymarket import paper as pm_paper
-    from polymarket import record as pm_record
-    for path in (store.FORECASTS, store.GAME_FORECASTS, store.LEDGER, store.COLLECTIONS, experiment.LOG,
-                 store.WEATHER_ARCHIVE, paper.STORE, pm_paper.STORE, pm_record.STORE):
-        ok, msg = store.verify(path)
-        bad |= not ok
-        print(f"{path.relative_to(ROOT)}: {'OK' if ok else 'FAILED'} - {msg}")
-    ok, msg = pm_record.verify_files()
-    bad |= not ok
-    print(f"{pm_record.TICKS.relative_to(ROOT)}/ (files in {pm_record.STORE.name}): {'OK' if ok else 'FAILED'} - {msg}")
-    if bad:
+    # The list of logs lives in polymarket/integrity.py so that live trading checks the same set.
+    from polymarket import integrity
+    ok, lines = integrity.verify_all()
+    for line in lines:
+        print(line)
+    if not ok:
         raise SystemExit(1)
 
 

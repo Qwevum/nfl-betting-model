@@ -8,6 +8,8 @@ Defaults live here; a `[polymarket]` table in the repo's `settings.toml` overrid
 
 Validated on creation like nflmodel/config.py: wrong types, non-finite numbers and values
 outside their sensible range raise SettingsError, so a typo cannot silently change sizing.
+The live_* settings (real money) also have ceilings in code, LIVE_HARD_MAX / LIVE_HARD_MIN:
+settings.toml can tighten them, never loosen them.
 Units: money in US dollars; prices and edges in dollars per contract (a contract pays $1).
 """
 from __future__ import annotations
@@ -46,9 +48,33 @@ class PolymarketSettings:
     # No paper trade without the sportsbook consensus moneyline: without it the model's probability
     # is not market-anchored (e.g. "team ratings only") and the consensus column cannot be checked.
     require_consensus: bool = True
+    # ---- LIVE trading (real money; polymarket/live.py). Each value can only be tightened below
+    # the ceilings in LIVE_HARD_MAX / LIVE_HARD_MIN, which are code, not configuration.
+    live_bankroll: float = 100.0                   # $; separate from the paper bankroll
+    live_kelly_fraction: float = 0.25
+    live_max_trade_fraction: float = 0.02          # one order's cost <= 2% of the live bankroll
+    live_max_week_exposure_fraction: float = 0.10  # open cost in one NFL week <= 10%
+    live_daily_loss_limit_fraction: float = 0.05   # settled loss over the last 24 h >= this: lockout
+    live_weekly_loss_limit_fraction: float = 0.10  # settled loss over the last 7 days >= this: lockout
+    live_max_orders_per_run: int = 5
+    live_cancel_minutes_before_kickoff: float = 30.0   # resting orders expire/cancel this long before kickoff
 
     def __post_init__(self):
         validate(self)
+
+
+# Ceilings for the live settings. settings.toml may set lower values, never higher; raising one
+# is a code change that goes through review.
+LIVE_HARD_MAX = {
+    "live_bankroll": 100.0,
+    "live_kelly_fraction": 0.25,
+    "live_max_trade_fraction": 0.02,
+    "live_max_week_exposure_fraction": 0.10,
+    "live_daily_loss_limit_fraction": 0.05,
+    "live_weekly_loss_limit_fraction": 0.10,
+    "live_max_orders_per_run": 5,
+}
+LIVE_HARD_MIN = {"live_cancel_minutes_before_kickoff": 5.0}
 
 
 # (name, lower, lower_inclusive, upper, upper_inclusive)
@@ -65,6 +91,14 @@ _RULES = [
     ("max_forecast_age_hours", 0, False, 24 * 30, True),
     ("min_minutes_to_kickoff", 0, True, 7 * 24 * 60, True),
     ("kickoff_match_minutes", 0, True, 24 * 60, True),
+    ("live_bankroll", 0, False, 1e9, True),
+    ("live_kelly_fraction", 0, False, 1, True),
+    ("live_max_trade_fraction", 0, False, 1, True),
+    ("live_max_week_exposure_fraction", 0, False, 1, True),
+    ("live_daily_loss_limit_fraction", 0, False, 1, True),
+    ("live_weekly_loss_limit_fraction", 0, False, 1, True),
+    ("live_max_orders_per_run", 0, False, 1000, True),
+    ("live_cancel_minutes_before_kickoff", 0, False, 24 * 60, True),
 ]
 
 
@@ -85,8 +119,26 @@ def validate(s: PolymarketSettings) -> None:
         errors.append(f"polymarket.require_consensus must be true or false, got {s.require_consensus!r}")
     if not errors and s.max_trade_fraction > s.max_week_exposure_fraction:
         errors.append("polymarket.max_trade_fraction must not exceed max_week_exposure_fraction")
+    errors += live_limit_errors(s)
     if errors:
         raise SettingsError("invalid settings: " + "; ".join(errors))
+
+
+def live_limit_errors(s) -> list[str]:
+    """Violations of the hard live ceilings. Also called by polymarket/live.py before every order."""
+    errors = []
+    for name, cap in LIVE_HARD_MAX.items():
+        v = getattr(s, name, None)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v > cap:
+            errors.append(f"polymarket.{name}={v!r} exceeds the hard limit {cap:g} (a code constant)")
+    v = getattr(s, "live_max_orders_per_run", None)
+    if not isinstance(v, int) or isinstance(v, bool):
+        errors.append(f"polymarket.live_max_orders_per_run must be a whole number, got {v!r}")
+    for name, floor in LIVE_HARD_MIN.items():
+        v = getattr(s, name, None)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < floor:
+            errors.append(f"polymarket.{name}={v!r} is below the hard minimum {floor:g} (a code constant)")
+    return errors
 
 
 def load(path: Path | None = None, **overrides) -> PolymarketSettings:

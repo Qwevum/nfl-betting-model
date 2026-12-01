@@ -423,7 +423,12 @@ class PaperFlow(unittest.TestCase):
         c = FakeClient(settle={"aec-nfl-jax-chi-2026-12-06": 1, "aec-nfl-buf-ne-2026-12-06": 0.5})
         results = {"2026_13_JAX_CHI": -3.0, "2026_13_BUF_NE": 7.0}   # BUF lost: exchange says 0.5 -> mismatch
         later = pd.Timestamp("2026-12-08T12:00:00Z")
-        sc, out = quiet(pmrun.cmd_settle, args(), client=c, ledger=self.ledger, results=results, now=later)
+        live_ledger = self.ledger.with_name("live.jsonl")
+        res, out = quiet(pmrun.cmd_settle, args(), client=c, ledger=self.ledger, results=results, now=later,
+                         live_ledger=live_ledger)
+        sc = res["paper"]
+        self.assertEqual(res["live"]["n_trades"], 0)
+        self.assertIn("Paper vs live", out)
         self.assertTrue(store.verify(self.ledger)[0])
         self.assertEqual(sc["n_trades"], 1)
         t = sc["trades"][0]
@@ -435,7 +440,8 @@ class PaperFlow(unittest.TestCase):
         self.assertAlmostEqual(sc["brier"]["polymarket"], ((0.3675 - 1) ** 2 + (0.81375 - 0) ** 2) / 2)
         self.assertEqual(len(sc["mismatches"]), 1)
         self.assertIn("1 not settled", out)          # KC-LA: exchange has no settlement yet
-        sc2, out2 = quiet(pmrun.cmd_settle, args(), client=c, ledger=self.ledger, results=results, now=later)
+        _, out2 = quiet(pmrun.cmd_settle, args(), client=c, ledger=self.ledger, results=results, now=later,
+                        live_ledger=live_ledger)
         self.assertIn("Settled 0 market(s)", out2)  # already-settled markets are not re-recorded
         self.assertEqual(len([r for r in store.read(self.ledger) if r["kind"] == "settlement"]), 2)
 
@@ -505,12 +511,16 @@ class Settings(unittest.TestCase):
 
 
 class SafetyAndCredentials(unittest.TestCase):
-    def test_live_refuses(self):
-        with self.assertRaises(pm.LiveTradingDisabled):
-            pm.place_order(market="x", price=0.5, quantity=1)
-        with self.assertRaises(SystemExit) as cm:
-            pmrun.cmd_live(Namespace())
-        self.assertIn("disabled", str(cm.exception))
+    def test_live_mode_defaults_to_plan_and_paper_never_authenticates(self):
+        from polymarket import live
+        ap_src = Path(pmrun.__file__).read_text()
+        self.assertIn('choices=["plan", "live"], default="plan"', ap_src)
+        self.assertFalse(hasattr(pm, "place_order"))
+        # paper mode builds only public clients; live orders go through live.execute's gates
+        paper_src = Path(paper.__file__).read_text()
+        for word in ("create_order", "authenticated=True", "load_credentials"):
+            self.assertNotIn(word, paper_src)
+        self.assertIn("create_order", Path(live.__file__).read_text())
 
     def test_credentials_never_shown(self):
         with tempfile.TemporaryDirectory() as d:
@@ -544,9 +554,10 @@ class SafetyAndCredentials(unittest.TestCase):
     def test_ledger_is_separate_and_verified(self):
         self.assertEqual(paper.STORE.name, "polymarket_paper.jsonl")
         self.assertNotEqual(paper.STORE.name, "paper_forecasts.jsonl")
+        from polymarket import integrity
+        self.assertIn(paper.STORE, integrity.log_paths())
         import run as main_run
-        src = Path(main_run.__file__).read_text()
-        self.assertIn("pm_paper.STORE", src)
+        self.assertIn("integrity.verify_all", Path(main_run.__file__).read_text())
 
 
 if __name__ == "__main__":

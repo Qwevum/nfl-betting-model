@@ -1,21 +1,24 @@
-"""Polymarket US paper trading for the NFL game forecasts.
+"""Polymarket US paper and live trading for the NFL game forecasts.
 
   python -m polymarket.run paper [--week N] [--season S] [--snapshot DIR] [--dry-run]
       Match the latest recorded `python run.py forecast` run to this week's Polymarket US game
       markets, print the decision table and append it to logs/polymarket_paper.jsonl.
   python -m polymarket.run settle [--no-refresh]
-      Fetch exchange settlements for past paper evaluations, record them with the game result,
-      and print P&L, ROI, hit rate, Brier scores and calibration.
+      Fetch exchange settlements for past paper evaluations and live positions, record them in
+      their own ledgers, and report paper and live side by side (plus the paper Brier scores).
   python -m polymarket.run record [--week N] [--game GAME_ID ...] [--interval S] [--book-every S] [--max-minutes M]
       Record each game's best prices (every 2 s) and order book (rotating) from 30 min before
       kickoff until the market stops trading (polymarket/record.py). Waits for later games of
       the day, then exits. Read-only.
   python -m polymarket.run ticks
       List the recorded tick files and check their hashes.
-  python -m polymarket.run live
-      Refuses. Live order placement is not implemented.
+  python -m polymarket.run live [--week N] [--mode plan|live]
+      REAL MONEY with --mode live (run by hand, never scheduled). Default `plan` shows the
+      orders and sends nothing. Gates, limits and the ledger: polymarket/live.py.
+  python -m polymarket.run live-cancel | live-reset
+      Cancel every resting live order | clear a loss-limit lockout after review.
 
-Only public Polymarket US endpoints are called (no API keys needed for paper mode).
+Paper, record and plan mode call only public endpoints (no API keys needed).
 """
 from __future__ import annotations
 
@@ -115,13 +118,11 @@ def decision_table(evals: list[dict], min_edge: float, fee: float) -> str:
                         "Action"], "llrrrrrl")
 
 
-def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now=None, settings=None,
-              pause=time.sleep) -> list[dict]:
-    s = settings or config.load()
-    now = now or now_utc()
+def week_forecasts(args, s, now, forecasts=None):
+    """(forecast rows with probabilities, meta, season, week, rows without probabilities, age in hours)."""
     if forecasts is not None:
         fc, meta = forecasts
-    elif args.snapshot:
+    elif getattr(args, "snapshot", None):
         fc, meta = snapshot_forecasts(Path(args.snapshot))
     else:
         fc, meta = latest_forecasts(args.season, args.week)
@@ -137,7 +138,14 @@ def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now
         raise SystemExit(f"Forecast run {meta['run_id']} has no games in week {week}.")
     season = int(fc["season"].iloc[0]) if len(fc) else args.season
     no_prob = fc[fc[["p_home", "p_away", "p_tie"]].isna().any(axis=1)]
-    fc = fc.drop(no_prob.index)
+    return fc.drop(no_prob.index), meta, season, week, no_prob, age_h
+
+
+def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now=None, settings=None,
+              pause=time.sleep) -> list[dict]:
+    s = settings or config.load()
+    now = now or now_utc()
+    fc, meta, season, week, no_prob, age_h = week_forecasts(args, s, now, forecasts)
     client = client or pm.make_client()
     try:
         events = pm.week_events(client, week)
@@ -228,8 +236,67 @@ def _results(refresh: bool) -> dict:
     return dict(zip(g["game_id"], g["result"]))
 
 
-def cmd_settle(args, client=None, ledger: Path | None = None, results: dict | None = None, now=None) -> dict:
+def cmd_settle(args, client=None, ledger: Path | None = None, results: dict | None = None, now=None,
+               live_ledger: Path | None = None, auth_client=None, creds=None) -> dict:
+    """Paper and live are settled from their own ledgers and reported side by side."""
     now = now or now_utc()
+    sc = _settle_paper(args, client, ledger, results, now)
+    lsc = _settle_live(args, client, live_ledger, results, now, auth_client, creds)
+    print_side_by_side(sc, ledger, lsc)
+    return {"paper": sc, "live": lsc}
+
+
+def _settle_live(args, client, path, results, now, auth_client=None, creds=None) -> dict:
+    from . import live
+    st = live.ledger_state(path)
+    if not st.positions:
+        return live.score(path)
+    creds = creds or pm.load_credentials()
+    s = config.load()
+    print("\n--- Live ---")
+    if auth_client is None and creds.complete:
+        auth_client = pm.make_client(authenticated=True, creds=creds, max_retries=0)
+    if auth_client is not None:
+        live.reconcile(auth_client, st, path, creds)
+        live.sync(auth_client, live.ledger_state(path), path, creds)
+    else:
+        print("  ! API keys missing: live fills not synced with the exchange; settling from the ledger as recorded")
+    client = client or auth_client or pm.make_client()
+    if results is None:
+        results = _results(not args.no_refresh)
+    new, pending = live.settle(client, now, results, path, creds)
+    print(f"Settled {len(new)} live position(s); {len(pending)} not settled by the exchange yet.")
+    for p in pending:
+        print(f"  - pending: {p}")
+    for r in live.check_loss_limits(s, now, path, creds):
+        print(f"  ! LOCKOUT: {r['data']['kind']} loss ${r['data']['loss']:.2f} >= ${r['data']['limit']:.2f}; "
+              "live orders refused until `python -m polymarket.run live-reset`")
+    lsc = live.score(path)
+    for m in lsc["mismatches"]:
+        print(f"  ! {m['market_slug']}: {m['check']} (settled {m['settlement_long']}, result {m['result']})")
+    return lsc
+
+
+def print_side_by_side(paper_sc: dict, paper_ledger, live_sc: dict) -> None:
+    def f(x, spec):
+        return "n/a" if x is None else format(x, spec)
+    ps = paper.book_state(paper_ledger)
+    rows = [
+        ["Settled trades", str(paper_sc["n_trades"]), str(live_sc["n_trades"])],
+        ["Cost $", f"{paper_sc['cost']:,.2f}", f"{live_sc['cost']:,.2f}"],
+        ["P&L $", f"{paper_sc['pnl']:+,.2f}", f"{live_sc['pnl']:+,.2f}"],
+        ["ROI", f(paper_sc["roi"], "+.1%"), f(live_sc["roi"], "+.1%")],
+        ["Hit rate (ex ties)", f(paper_sc["hit_rate"], ".1%"), f(live_sc["hit_rate"], ".1%")],
+        ["Open positions", str(len(ps["open"])), str(live_sc["open_positions"])],
+        ["Open cost / exposure $", f"{sum(ps['week_cost'].values()):,.2f}", f"{live_sc['open_exposure']:,.2f}"],
+        ["Resting orders", "-", str(live_sc["resting_orders"])],
+        ["Loss-limit lockout", "-", "ACTIVE" if live_sc["active_lockouts"] else "none"],
+    ]
+    print("\nPaper vs live (separate ledgers: logs/polymarket_paper.jsonl, logs/polymarket_live.jsonl)")
+    print(table(rows, ["", "Paper", "Live"], "lrr"))
+
+
+def _settle_paper(args, client, ledger, results, now) -> dict:
     settled = paper.settlements(ledger)
     todo = {}
     for r in paper.records(ledger, "evaluation"):
@@ -358,11 +425,146 @@ def cmd_ticks(args, store_path: Path | None = None) -> None:
         raise SystemExit(1)
 
 
-def cmd_live(_args):
+def week_quotes(client, week: int):
+    """Markets, problems and top of book for every game of the week from ONE /events request
+    (the /book endpoint allows only about 20 requests a minute)."""
+    from . import record as rec
+    events = pm.week_events(client, week)
+    mk, problems = markets.parse_events(events)
+    raw = rec.game_markets_by_slug(events)
+    tops = {}
+    for m in mk:
+        t = rec.top_row(raw.get(m.market_slug))
+        tops[m.market_slug] = markets.Top(t["bid"], 0.0, t["ask"], 0.0, t["state"])
+    return mk, problems, tops
+
+
+def default_env(s, now):
+    from . import integrity, live
+    return live.Env(settings=s, now=now, creds=pm.load_credentials(),
+                    make_client=lambda: pm.make_client(authenticated=True, max_retries=0),
+                    verify_logs=integrity.verify_all, input_fn=input, isatty=sys.stdin.isatty)
+
+
+def cmd_live(args, client=None, env=None, forecasts=None, settings=None, now=None) -> list:
+    """Plan (default) or, with --mode live, place real orders. See polymarket/live.py."""
+    from . import live
+    s = settings or config.load()
+    now = now or now_utc()
+    env = env or default_env(s, now)
+    is_live = getattr(args, "mode", "plan") == "live"
     try:
-        pm.place_order()
-    except pm.LiveTradingDisabled as e:
-        raise SystemExit(str(e))
+        auth = None
+        if is_live:
+            live.gate(env)
+            auth = env.make_client()
+            st = live.prepare(env, auth)
+        else:
+            st = live.ledger_state(env.path)
+        fc, meta, season, week, _no_prob, age_h = week_forecasts(args, s, now, forecasts)
+        client = client or auth or pm.make_client(max_retries=0)
+        try:
+            mk, problems, tops = week_quotes(client, week)
+        except pm.APIUnavailable as e:
+            raise live.LiveRefused(f"Polymarket US events request failed: {e}")
+        pairs, unmatched = markets.match(fc, mk, s.kickoff_match_minutes)
+        orders, passes = live.plan(pairs, tops, s, st, now=now)
+        bank = live.bankroll(s, st)
+        total = sum(o.cost for o in orders)
+        print(f"\n=== Polymarket US LIVE {'(REAL ORDERS)' if is_live else '(plan only)'}: {season} week {week} ===  "
+              f"forecasts {meta['run_id']} ({age_h:.0f} h old)  |  live bankroll ${bank:,.2f}  |  "
+              f"week exposure ${st.week_exposure(season, week):,.2f} of "
+              f"${min(s.live_max_week_exposure_fraction, config.LIVE_HARD_MAX['live_max_week_exposure_fraction']) * bank:,.2f}\n")
+        if orders:
+            print(table([[o.fc["game_id"], o.team, o.request["intent"].replace("ORDER_INTENT_", ""), str(o.quantity),
+                          f"{o.price:.4f}", f"{o.cost:.2f}", f"{o.edge:+.3f}", o.binding, o.good_till]
+                         for o in orders],
+                        ["Game", "Team", "Intent", "Contracts", "Limit (post-only)", "At risk $", "Edge", "Size set by",
+                         "Expires (UTC)"], "lllrrrrll"))
+            print(f"Total at risk: ${total:.2f}")
+        else:
+            print("No orders: nothing clears every rule.")
+        if passes:
+            print("\nPassed:")
+            for p in passes:
+                print(f"  - {p['game_id']} {p['side'] or ''}: {p['reasons']}")
+        for p in problems + unmatched:
+            print(f"  not matched / not used: {p.what}: {p.reason}")
+        if st.active_lockouts:
+            print("  ! loss-limit lockout active: live orders are refused until `live-reset`")
+        if not is_live:
+            print("\nPlan only: nothing sent, nothing recorded. To place these: add --mode live.")
+            return orders
+        if not orders:
+            return []
+        bal = pm.balances(auth)
+        try:
+            buying_power = float(bal.get("buyingPower"))
+        except (TypeError, ValueError):
+            raise live.LiveRefused("balance check failed: no buying power in the account response")
+        if buying_power + 1e-9 < total:
+            raise live.LiveRefused(f"balance check failed: buying power ${buying_power:,.2f} < ${total:,.2f} at risk")
+        print(f"Buying power ${buying_power:,.2f} covers ${total:,.2f}.")
+        if not live.confirm(env, orders):
+            live.write(env.path, "abort", [{"reason": "typed confirmation not given", "orders": len(orders),
+                                            "total_at_risk": round(total, 2)}], env.creds)
+            print("Not confirmed: nothing sent.")
+            return []
+        run_id = fmt(now_utc()).replace(":", "").replace("-", "") + "_live"
+        live.write(env.path, "run", [{
+            "run_id": run_id, "season": season, "week": week, "forecast_run_id": meta["run_id"],
+            "forecast_completed_utc": meta["prediction_completed_utc"], "orders": len(orders),
+            "total_at_risk": round(total, 2), "buying_power": buying_power, "bankroll": bank,
+            "settings": {k: getattr(s, k) for k in vars(s) if k.startswith("live_") or k in ("min_edge", "max_spread")},
+        }], env.creds)
+        sent = live.execute(env, auth, orders, run_id)
+        print(f"\nSent {len(sent)} of {len(orders)} order(s). Ledger: {(env.path or live.STORE).name}. "
+              "Check fills later with `python -m polymarket.run settle` or another live run.")
+        return sent
+    except live.LiveRefused as e:
+        raise SystemExit(f"LIVE REFUSED: {e}")
+    except pm.APIUnavailable as e:   # reconciliation, sync, balance: nothing is sent without them
+        raise SystemExit(f"LIVE REFUSED: exchange request failed before any order was sent ({e})")
+
+
+def cmd_live_cancel(args, env=None, settings=None, now=None) -> list:
+    """Cancel every resting order this ledger placed (risk-reducing: no confirmation needed)."""
+    from . import live
+    s = settings or config.load()
+    now = now or now_utc()
+    env = env or default_env(s, now)
+    if not env.creds.complete:
+        raise SystemExit(f"LIVE REFUSED: API keys missing: set {pm.KEY_ID_VAR} and {pm.PRIVATE_KEY_VAR} in .env")
+    auth = env.make_client()
+    live.reconcile(auth, live.ledger_state(env.path), env.path, env.creds)
+    live.sync(auth, live.ledger_state(env.path), env.path, env.creds)
+    done = live.cancel_due(auth, live.ledger_state(env.path), s, now, env.path, env.creds, everything=True)
+    live.sync(auth, live.ledger_state(env.path), env.path, env.creds)
+    print(f"Cancel requested for {len(done)} resting order(s).")
+    for r in done:
+        print(f"  - {r['data']['order_id']} ({r['data']['key']})")
+    return done
+
+
+def cmd_live_reset(args, env=None, settings=None, now=None):
+    from . import live
+    s = settings or config.load()
+    env = env or default_env(s, now or now_utc())
+    st = live.ledger_state(env.path)
+    if not st.active_lockouts:
+        print("No active loss-limit lockout.")
+        return None
+    for r in st.active_lockouts:
+        d = r["data"]
+        print(f"  lockout #{r['seq']}: {d['kind']} loss ${d['loss']:.2f} >= limit ${d['limit']:.2f} (as of {d['as_of_utc']})")
+    if not env.isatty():
+        raise SystemExit("live-reset needs an interactive terminal for the typed confirmation")
+    if env.input_fn("Type exactly  RESET LOCKOUT  to allow new live orders again: ").strip() != "RESET LOCKOUT":
+        print("Not reset.")
+        return None
+    rec = live.reset_lockouts(env.path, env.creds)
+    print(f"Reset recorded (ledger record #{rec['seq']}).")
+    return rec
 
 
 def main(argv=None):
@@ -400,10 +602,16 @@ def main(argv=None):
     r.add_argument("--log", help="tick log (default logs/polymarket_ticks.jsonl)")
     t = sub.add_parser("ticks", help="list recorded tick files and verify their hashes")
     t.add_argument("--log", help="tick log (default logs/polymarket_ticks.jsonl)")
-    sub.add_parser("live", help="refuses: live trading is disabled")
+    lv = sub.add_parser("live", help="REAL MONEY with --mode live; plan only by default (polymarket/live.py)")
+    lv.add_argument("--week", type=int); lv.add_argument("--season", type=int)
+    lv.add_argument("--snapshot", help="use snapshots/<run> directly instead of logs/game_forecasts.jsonl")
+    lv.add_argument("--mode", choices=["plan", "live"], default="plan",
+                    help="plan (default): show the orders, send nothing; live: place them after every gate")
+    sub.add_parser("live-cancel", help="cancel every resting live order placed from this ledger")
+    sub.add_parser("live-reset", help="clear an active loss-limit lockout (typed confirmation)")
     args = ap.parse_args(argv)
     {"paper": cmd_paper, "settle": cmd_settle, "record": cmd_record, "ticks": cmd_ticks,
-     "live": cmd_live}[args.cmd](args)
+     "live": cmd_live, "live-cancel": cmd_live_cancel, "live-reset": cmd_live_reset}[args.cmd](args)
 
 
 if __name__ == "__main__":
