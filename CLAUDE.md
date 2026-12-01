@@ -1,0 +1,99 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+```bash
+python3 -m pip install -r requirements.txt   # fresh containers lack numpy/pandas; also installs polymarket-us
+python3 -m unittest discover tests           # full suite (~15 s, no network)
+python3 -m unittest tests.test_polymarket    # one module
+python3 -m unittest tests.test_store.Chain.test_append_and_verify   # one test
+python3 run.py verify-log                    # check every hash-chained log
+```
+
+There is no linter or build step. Python 3.11+ is required (`tomllib`); `nflmodel/__init__.py` enforces it.
+Tests put the repo root on `sys.path` themselves and use mocked or fixture data only (`tests/fixtures/`).
+
+Main CLI: `run.py` (see its docstring and README "Weekly workflow"). Things to know:
+- `python run.py forecast --week N` is free (nflverse data only). `predict` and `collect` spend
+  The Odds API credits (key in `ODDS_API_KEY` or `.env`; never print it, see `nflmodel/apikey.py`).
+  Don't run them unless asked.
+- Without `--week`, `forecast` picks the lowest week with an unplayed game. That can be a week whose
+  remaining game has already kicked off: it then forecasts nothing but still writes an empty snapshot and report.
+- `--no-refresh` reuses the cached nflverse data in `data/` (gitignored). The first full download
+  of play-by-play takes minutes.
+- `--now <UTC ISO>` replays a run at a simulated time. Simulated runs record nothing.
+
+Polymarket US paper trading: `python -m polymarket.run paper [--week N] [--dry-run] | settle | live`
+(`live` always refuses).
+
+## Architecture
+
+**Data → ratings → model → probability → decision.** `data.py` downloads nflverse files and records
+their provenance (`SOURCES`). `ratings.py` replays games in date order to build leak-free,
+opponent-adjusted team and QB features. `model.py` fits ridge regressions for margin and total and builds
+key-number outcome distributions. The probability used for decisions is **market-anchored**:
+`sigmoid(logit(market reference) + c·edge)`. The reference comes from `market.py` (multi-book, built
+without the priced book) or falls back to the untimed nflverse consensus. `c` is fit out-of-sample;
+it is about 0 for spreads and totals. `decide.py` applies the BET / BET IF CONFIRMED /
+BET IF PRICE AVAILABLE / NO BET rules. README "How the probability is calculated" and
+"Bet / no-bet rules" are the authoritative descriptions.
+
+**Forecasts are separate from betting.** `forecast.py` produces one predictive distribution per game
+(`p_home`, `p_away`, `p_tie`, margin/total intervals). Bootstrap uncertainty comes from
+`uncertainty.py` (docs/UNCERTAINTY.md). `pricing.py`, `odds.py` and `decide.py` handle priced sides
+and bets.
+
+**Recording discipline (`store.py`).** Every log in `logs/*.jsonl` is append-only and hash-chained
+(`store.append` / `store.verify`). `append` refuses a broken chain. Never edit, rewrite or reorder
+these files, and add any new log to `cmd_verify_log` in `run.py`. A recorded run also writes
+`snapshots/<run_id>/` with its exact inputs: `schedule_rows.csv` holds the consensus moneylines,
+which are *not* in `game_forecasts.jsonl`. A run is recorded only for live games, without `--now`, and
+when `track.model_version()` shows no uncommitted changes under `nflmodel/` or `run.py`. So commit
+code before a run that is meant to record. `logs/`, `snapshots/` and `reports/` are tracked in git.
+
+Logs:
+- `forecasts.jsonl`: every priced side
+- `game_forecasts.jsonl`: one record per game
+- `ledger.jsonl`: wagers actually placed
+- `collections.jsonl`: scheduled odds/injury snapshots
+- `experiments.jsonl`: ablation runs
+- `weather_forecasts.jsonl`: archived weather forecasts
+- `paper_forecasts.jsonl`: the OL1-paper experiment
+- `polymarket_paper.jsonl`: Polymarket paper trading, kept separate from OL1-paper
+
+**Settings.** `nflmodel/config.py` holds a validated frozen dataclass. A repo-root `settings.toml`
+overrides it, and unknown keys are errors. Its `[polymarket]` table is skipped there and validated by
+`polymarket/config.py`. TOML puts every key after a table header inside that table, so top-level keys
+must come before `[polymarket]`.
+
+**Time and inputs.** Everything is UTC via `timeutil.py`; naive timestamps raise errors.
+User inputs (`qb_overrides.csv`, `weather_manual.csv`, `odds_manual.csv`) are keyed by
+`game_id` + `kickoff_utc`, never by team names. Team codes are nflverse's: `LA` for the Rams, `JAX`, `LV`, `WAS`.
+
+**Evaluation protocols are pre-registered.** docs/EXPERIMENTS.md defines dev seasons 2015–2021 and
+holdout seasons 2022–2026. `experiment --holdout` refuses a second holdout run per group. docs/CHANGES.md
+logs each measured change: problem, files, verification, effect. Follow these rather than ad-hoc
+comparisons on holdout data.
+
+**`polymarket/`** works only with Polymarket US: `gateway.polymarket.us` (public) and
+`api.polymarket.us`, through the `polymarket-us` SDK. Never use the international CLOB/Gamma API. It
+reads the latest recorded `forecast` run and the snapshot moneylines.
+
+Market structure:
+- Each game has one market, and LONG = the away team. Buying the home team = selling at the bid.
+- A tie settles at $0.50. Postponements settle at the last fair market price.
+- The price tick is 0.0025.
+- Depth comes from `/book`: BBO `bidDepth` counts price levels, not contracts.
+
+Edge and trading rules:
+- Edge = `p_win + 0.5·p_tie − price − 0.0695·p(1−p)`. Fees use banker's rounding to the cent.
+- Matching never guesses. Unmatched games are logged.
+- No paper trade without a consensus line.
+- Order placement is a hard-refusal stub.
+
+## Conventions
+
+- Commit messages must not name AI models.
+- Never commit to `main` directly. Work on a branch and don't merge without being asked.
