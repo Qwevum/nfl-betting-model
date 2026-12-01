@@ -43,6 +43,9 @@ class PolymarketSettings:
     max_forecast_age_hours: float = 96.0   # game forecast older than this: not used
     min_minutes_to_kickoff: float = 15.0   # no paper trades this close to (or after) kickoff
     kickoff_match_minutes: float = 90.0    # market start time vs forecast kickoff tolerance
+    # No paper trade without the sportsbook consensus moneyline: without it the model's probability
+    # is not market-anchored (e.g. "team ratings only") and the consensus column cannot be checked.
+    require_consensus: bool = True
 
     def __post_init__(self):
         validate(self)
@@ -78,6 +81,8 @@ def validate(s: PolymarketSettings) -> None:
         if (v < lo) or (v == lo and not lo_inc) or (v > hi) or (v == hi and not hi_inc):
             rng = f"{'[' if lo_inc else '('}{lo:g}, {hi:g}{']' if hi_inc else ')'}"
             errors.append(f"polymarket.{name}={v!r} outside {rng}")
+    if not isinstance(s.require_consensus, bool):
+        errors.append(f"polymarket.require_consensus must be true or false, got {s.require_consensus!r}")
     if not errors and s.max_trade_fraction > s.max_week_exposure_fraction:
         errors.append("polymarket.max_trade_fraction must not exceed max_week_exposure_fraction")
     if errors:

@@ -103,6 +103,8 @@ def evaluate(fc: dict, mkt: GameMarket, top: Top, s, *, now: pd.Timestamp, bankr
         reasons.append(f"edge {e:+.4f} < {s.min_edge:g}")
     if side and depth < s.min_depth:
         reasons.append(f"depth {depth:g} < {s.min_depth:g} contracts at best price")
+    if s.require_consensus and (cons_away is None or cons_home is None):
+        reasons.append("no sportsbook consensus moneyline (model not market-anchored)")
     if already_open:
         reasons.append("already holding a paper position in this market")
     if loss_limit_hit:
@@ -126,7 +128,7 @@ def evaluate(fc: dict, mkt: GameMarket, top: Top, s, *, now: pd.Timestamp, bankr
         "event_slug": mkt.event_slug, "market_slug": mkt.market_slug,
         "forecast_run_id": fc.get("run_id"), "forecast_hash": fc.get("hash"),
         "forecast_recorded_utc": fc.get("recorded_utc"),
-        "p_home": p_home, "p_away": p_away, "p_tie": p_tie,
+        "p_home": p_home, "p_away": p_away, "p_tie": p_tie, "margin_basis": fc.get("margin_basis"),
         "payout_away": pay["away"], "payout_home": pay["home"],
         "consensus_away": cons_away, "consensus_home": cons_home,
         "away_moneyline": fc.get("away_moneyline"), "home_moneyline": fc.get("home_moneyline"),

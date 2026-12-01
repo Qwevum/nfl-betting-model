@@ -564,7 +564,12 @@ max_spread = 0.03          # best ask - best bid
 min_depth = 100            # contracts resting at the price we would take
 daily_loss_limit_fraction = 0.05   # settled paper loss today >= 5%: no new trades
 taker_fee_coefficient = 0.0695     # API taker fee coefficient
+require_consensus = true   # no paper trade without the sportsbook consensus moneyline
 ```
+
+`require_consensus` matters. When nflverse has no consensus line for a game,
+the forecast's basis is "team ratings only": it is not anchored to the market,
+and the consensus column can't be checked. Those games are always PASS.
 
 ### How the markets work (checked against live data, 2026-12-01)
 
@@ -586,7 +591,9 @@ taker_fee_coefficient = 0.0695     # API taker fee coefficient
   used only if away, home and kickoff (within 90 min) all match. Everything else
   is listed under "Not matched / not used" and logged as `unmatched`.
 * Rate limit: 25 requests/s per IP. A `paper` run makes 1 events call plus 1
-  book call per game.
+  book call per game. The SDK retries 429/5xx. If a book request still fails,
+  that game is listed as not evaluated. If the events request fails, nothing
+  is recorded.
 
 ### How to read the `paper` table
 

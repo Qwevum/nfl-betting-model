@@ -98,11 +98,33 @@ def make_client(authenticated: bool = False, creds: Credentials | None = None):
 
 # ---------------------------------------------------------------- public reads
 
+class APIUnavailable(RuntimeError):
+    """A request failed after the SDK's own retries; the message is short (no HTML pages)."""
+
+
+def short_error(e: Exception, limit: int = 160) -> str:
+    status = getattr(e, "status_code", None)
+    msg = " ".join(str(e).split())
+    if "<html" in msg.lower() or "<!doctype" in msg.lower():
+        msg = "HTML error page (gateway or Cloudflare)"
+    msg = msg[:limit] + ("..." if len(msg) > limit else "")
+    return f"{type(e).__name__}{f' {status}' if status else ''}: {msg}"
+
+
+def _call(fn, *a):
+    try:
+        return fn(*a)
+    except Exception as e:
+        if type(e).__name__ == "NotFoundError" or getattr(e, "status_code", None) == 404:
+            raise
+        raise APIUnavailable(short_error(e)) from e
+
+
 def week_events(client, week: int) -> list[dict]:
     """Open NFL game events tagged `nfl-week-{week}` (markets and sides are embedded)."""
     out, offset = [], 0
     while True:
-        resp = client.events.list({"tagSlug": f"nfl-week-{int(week)}", "active": True, "closed": False,
+        resp = _call(client.events.list, {"tagSlug": f"nfl-week-{int(week)}", "active": True, "closed": False,
                                    "limit": PAGE, "offset": offset})
         page = (resp or {}).get("events") or []
         out.extend(page)
@@ -112,17 +134,17 @@ def week_events(client, week: int) -> list[dict]:
 
 
 def book(client, slug: str) -> dict:
-    return (client.markets.book(slug) or {}).get("marketData") or {}
+    return (_call(client.markets.book, slug) or {}).get("marketData") or {}
 
 
 def settlement(client, slug: str) -> float:
     """The LONG side's settlement price. Raises NotSettled while the exchange has none (HTTP 404)."""
     try:
-        resp = client.markets.settlement(slug)
-    except Exception as e:
-        if type(e).__name__ == "NotFoundError" or getattr(e, "status_code", None) == 404:
-            raise NotSettled(slug) from e
+        resp = _call(client.markets.settlement, slug)
+    except APIUnavailable:
         raise
+    except Exception as e:   # 404: no settlement yet
+        raise NotSettled(slug) from e
     v = (resp or {}).get("settlement")
     if v is None:
         raise NotSettled(slug)

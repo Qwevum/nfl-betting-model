@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +27,8 @@ from nflmodel.timeutil import fmt, now_utc, parse_utc
 from . import client as pm, config, edge, markets, paper
 
 ROOT = Path(__file__).resolve().parent.parent
+BOOK_PAUSE = 0.2      # seconds between order-book requests (well under 25 req/s; the IP limit is shared)
+RETRY_PAUSE = 3.0     # one more try after this, if a book request still fails after the SDK's retries
 
 
 # ---------------------------------------------------------------- forecast input
@@ -106,7 +109,8 @@ def decision_table(evals: list[dict], min_edge: float, fee: float) -> str:
                         "Action"], "llrrrrrl")
 
 
-def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now=None, settings=None) -> list[dict]:
+def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now=None, settings=None,
+              pause=time.sleep) -> list[dict]:
     s = settings or config.load()
     now = now or now_utc()
     if forecasts is not None:
@@ -129,7 +133,10 @@ def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now
     no_prob = fc[fc[["p_home", "p_away", "p_tie"]].isna().any(axis=1)]
     fc = fc.drop(no_prob.index)
     client = client or pm.make_client()
-    events = pm.week_events(client, week)
+    try:
+        events = pm.week_events(client, week)
+    except pm.APIUnavailable as e:
+        raise SystemExit(f"Polymarket US events request failed: {e}. Nothing recorded; try again.")
     mk, problems = markets.parse_events(events)
     pairs, unmatched = markets.match(fc, mk, s.kickoff_match_minutes)
     problems += unmatched + [markets.Problem(g, "forecast has no win probabilities") for g in no_prob["game_id"]]
@@ -137,7 +144,20 @@ def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now
     state = paper.book_state(ledger, today=fmt(now)[:10])
     bankroll = s.bankroll + state["pnl"]
     loss_hit = state["pnl_today"] <= -s.daily_loss_limit_fraction * s.bankroll
-    tops = {m.market_slug: markets.top_of_book(pm.book(client, m.market_slug)) for _, m in pairs}
+    tops = {}
+    for i, (r, m) in enumerate(list(pairs)):
+        if i:
+            pause(BOOK_PAUSE)
+        for attempt in (1, 2):
+            try:
+                tops[m.market_slug] = markets.top_of_book(pm.book(client, m.market_slug))
+                break
+            except pm.APIUnavailable as e:
+                if attempt == 1:
+                    pause(RETRY_PAUSE)
+                    continue
+                pairs.remove((r, m))
+                problems.append(markets.Problem(m.market_slug, f"order book unavailable ({e}); not evaluated"))
 
     def best_edge(pair):
         r, m = pair
@@ -160,7 +180,7 @@ def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now
     evals.sort(key=lambda d: (d["kickoff_utc"], d["game_id"]))
 
     print(f"\n=== Polymarket US paper: {season} week {week} ===  forecasts {meta['run_id']} "
-          f"({age_h:.0f} h old)  |  bankroll ${bankroll:,.2f}  |  open cost this week ${week_cost:,.2f} "
+          f"({age_h:.0f} h old)  |  bankroll ${bankroll:,.2f}  |  week cost incl. this run ${week_cost:,.2f} "
           f"of ${s.max_week_exposure_fraction * bankroll:,.2f}\n")
     print(decision_table(evals, s.min_edge, s.taker_fee_coefficient))
     print("\nModel prob / Book consensus are for the Side team. Model prob = P(win) + 0.5 P(tie). "
@@ -219,6 +239,9 @@ def cmd_settle(args, client=None, ledger: Path | None = None, results: dict | No
                 v = pm.settlement(client, slug)
             except pm.NotSettled:
                 pending.append(slug)
+                continue
+            except pm.APIUnavailable as e:
+                pending.append(f"{slug} ({e})")
                 continue
             new.append(paper.settlement_record(d, v, results.get(d["game_id"])))
     if new:

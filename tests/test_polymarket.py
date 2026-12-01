@@ -288,6 +288,18 @@ class Decisions(unittest.TestCase):
         for d in (late, held, lim):
             self.assertEqual((d["contracts"], d["cost"], d["action"]), (0, 0.0, "PASS"))
 
+    def test_no_consensus_no_trade(self):
+        fc = dict(self.fc["2026_13_JAX_CHI"], away_moneyline=None, home_moneyline=float("nan"))
+        top = markets.top_of_book(BOOKS["aec-nfl-jax-chi-2026-12-06"]["marketData"])
+        kw = dict(now=NOW, bankroll=1000.0, week_open_cost=0.0, already_open=False, loss_limit_hit=False)
+        d = paper.evaluate(fc, self.mk["aec-nfl-jax-chi-2026-12-06"], top, S, **kw)
+        self.assertEqual(d["action"], "PASS")
+        self.assertIn("no sportsbook consensus", d["reasons"])
+        self.assertIsNone(d["consensus_away"])
+        off = config.PolymarketSettings(require_consensus=False)
+        self.assertEqual(paper.evaluate(fc, self.mk["aec-nfl-jax-chi-2026-12-06"], top, off, **kw)["action"],
+                         "PAPER BUY JAX")
+
     def test_rounded_fee_can_kill_a_marginal_trade(self):
         # 1 contract at 0.50: unrounded fee 0.0174 passes 3c, rounded fee 0.02 does not
         top = markets.Top(0.4975, 5000, 0.50, 5000, "MARKET_STATE_OPEN")
@@ -310,7 +322,7 @@ class PaperFlow(unittest.TestCase):
     def paper(self, **kw):
         return quiet(pmrun.cmd_paper, args(**kw.pop("a", {})), client=kw.pop("client", FakeClient()),
                      ledger=self.ledger, forecasts=kw.pop("forecasts", forecasts()), now=kw.pop("now", NOW),
-                     settings=kw.pop("settings", S))
+                     settings=kw.pop("settings", S), pause=kw.pop("pause", lambda _s: None))
 
     def test_end_to_end_records_a_valid_chain(self):
         evals, out = self.paper()
@@ -358,6 +370,44 @@ class PaperFlow(unittest.TestCase):
         self.assertEqual(by["2026_13_JAX_CHI"]["binding"], "per-trade cap")
         self.assertEqual(by["2026_13_KC_LA"]["binding"], "weekly exposure cap")
         self.assertLessEqual(sum(d["cost"] for d in evals), 25.0 + 1e-9)
+
+    def test_api_failures_are_short_and_contained(self):
+        class Boom(Exception):
+            status_code = 502
+
+        html = "<!DOCTYPE html><html><head><title>502 Bad gateway</title></head>" + "x" * 5000 + "</html>"
+        books = dict(BOOKS)
+        c = FakeClient(books=books)
+        orig = c.markets.book
+        c.markets.book = lambda slug: (_ for _ in ()).throw(Boom(html)) if "buf-ne" in slug else orig(slug)
+        slept = []
+        evals, out = self.paper(client=c, pause=slept.append)
+        self.assertEqual(len(evals), 2)
+        self.assertIn(pmrun.RETRY_PAUSE, slept)          # one delayed retry before giving up
+        self.assertEqual(sum(1 for k, v in c.calls if k == "book"), 2)   # fake records only the good calls
+        self.assertIn("order book unavailable (Boom 502: HTML error page", out)
+        self.assertNotIn("DOCTYPE", out)
+        c2 = FakeClient()
+        c2.events.list = lambda params=None: (_ for _ in ()).throw(Boom(html))
+        with self.assertRaises(SystemExit) as cm:
+            self.paper(client=c2)
+        self.assertIn("events request failed", str(cm.exception))
+        self.assertLess(len(str(cm.exception)), 300)
+        self.assertEqual(len(pm.short_error(Boom("y" * 1000))), len("Boom 502: ") + 163)
+
+    def test_book_retry_recovers(self):
+        c, fails = FakeClient(), []
+        orig = c.markets.book
+
+        def flaky(slug):
+            if "jax-chi" in slug and not fails:
+                fails.append(slug)
+                raise RuntimeError("429 Too Many Requests")
+            return orig(slug)
+        c.markets.book = flaky
+        evals, out = self.paper(client=c)
+        self.assertEqual(len(evals), 3)
+        self.assertNotIn("unavailable", out)
 
     def test_events_pagination_and_filter(self):
         evs = EVENTS["events"] * 70          # 210 events -> 3 pages
