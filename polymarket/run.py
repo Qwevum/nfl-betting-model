@@ -6,6 +6,12 @@
   python -m polymarket.run settle [--no-refresh]
       Fetch exchange settlements for past paper evaluations, record them with the game result,
       and print P&L, ROI, hit rate, Brier scores and calibration.
+  python -m polymarket.run record [--week N] [--game GAME_ID ...] [--interval S] [--book-every S] [--max-minutes M]
+      Record each game's best prices (every 2 s) and order book (rotating) from 30 min before
+      kickoff until the market stops trading (polymarket/record.py). Waits for later games of
+      the day, then exits. Read-only.
+  python -m polymarket.run ticks
+      List the recorded tick files and check their hashes.
   python -m polymarket.run live
       Refuses. Live order placement is not implemented.
 
@@ -278,6 +284,80 @@ def print_score(sc: dict) -> None:
         print("\nFewer than 50 scored games: these numbers are noise, not evidence of edge.")
 
 
+def cmd_record(args, client=None, games=None, now_fn=None, sleep=time.sleep, out_dir: Path | None = None,
+               store_path: Path | None = None) -> list[dict]:
+    from nflmodel import data
+    from . import record as rec
+    now_fn = now_fn or now_utc
+    now = now_fn()
+    out_dir = Path(args.out) if args.out else out_dir
+    store_path = Path(args.log) if args.log else store_path
+    for r in rec.finish_orphans(out_dir, store_path):
+        print(f"Finished an interrupted tick file: {r['data']['file']} ({r['data']['rows']} rows, incomplete)")
+    if games is None:
+        games = data.load_games(refresh=not args.no_refresh)
+    if args.week:
+        season = args.season or int(games.loc[games["gameday"] <= now.tz_localize(None), "season"].max())
+        weeks = [(season, args.week)]
+    else:
+        weeks = rec.weeks_near(games, now, args.horizon_hours, args.max_game_hours)
+    if not weeks:
+        print(f"No NFL games from {args.max_game_hours:g} h ago to {args.horizon_hours:g} h ahead; nothing to record.")
+        return []
+    client = client or pm.make_client(max_retries=0)
+    markets_all, problems = [], []
+    for wk in sorted({w for _, w in weeks}):
+        try:
+            ms, bad = markets.parse_events(pm.week_events(client, wk))
+        except pm.APIUnavailable as e:
+            raise SystemExit(f"Polymarket US events unavailable: {e}")
+        markets_all += ms
+        problems += bad
+    sched = games[games.apply(lambda g: (int(g["season"]), int(g["week"])) in set(weeks), axis=1)]
+    targets, bad = rec.plan(sched, markets_all, now, horizon_hours=args.horizon_hours,
+                            pre_minutes=args.pre_minutes, max_game_hours=args.max_game_hours,
+                            start_now=args.start_now, only=set(args.game) if args.game else None)
+    problems += bad
+    for p in problems:
+        print(f"  not recorded: {p.what}: {p.reason}")
+    if args.game:
+        missing = set(args.game) - {t.game_id for t in targets}
+        for g in sorted(missing):
+            print(f"  not recorded: {g}: no open market in the window")
+    if not targets:
+        print("No markets to record.")
+        return []
+    run_id = now.strftime("%Y%m%dT%H%M%SZ") + "_ticks"
+    print(f"Recording run {run_id}: {len(targets)} game(s); best prices every {args.interval:g} s, "
+          f"one order book every {args.book_every:g} s (rotating)")
+    rows = [[t.game_id, t.market.market_slug, fmt(t.kickoff), fmt(t.start), fmt(t.end)] for t in targets]
+    print(table(rows, ["Game", "Market", "Kickoff (UTC)", "Start", "Latest end"], "lllll"))
+    stop_at = now + pd.Timedelta(minutes=args.max_minutes) if args.max_minutes else None
+    recs = rec.record(client, targets, run_id=run_id, now_fn=now_fn, sleep=sleep, out_dir=out_dir,
+                      store_path=store_path, interval=args.interval, book_every=args.book_every, stop_at=stop_at)
+    print(f"Recorded {len(recs)} tick file(s) to {(store_path or rec.STORE).name}")
+    return recs
+
+
+def cmd_ticks(args, store_path: Path | None = None) -> None:
+    from . import record as rec
+    store_path = Path(args.log) if getattr(args, "log", None) else store_path
+    path = store_path or rec.STORE
+    ok, msg = store.verify(path)
+    print(f"{path.name}: {'OK' if ok else 'FAILED'} - {msg}")
+    fok, fmsg = rec.verify_files(path)
+    print(f"tick files: {'OK' if fok else 'FAILED'} - {fmsg}")
+    df = rec.summary(path)
+    if not df.empty:
+        cols = ["run_id", "game_id", "rows", "errors", "max_gap_s", "first_utc", "last_utc", "complete", "end_reason"]
+        view = df.reindex(columns=cols).astype(object)
+        rows = [["" if v is None or (isinstance(v, float) and pd.isna(v)) else str(v) for v in r]
+                for r in view.values.tolist()]
+        print(table(rows, cols, "llrrrllll"))
+    if not (ok and fok):
+        raise SystemExit(1)
+
+
 def cmd_live(_args):
     try:
         pm.place_order()
@@ -300,9 +380,30 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="print the table, record nothing")
     st = sub.add_parser("settle", help="record exchange settlements and score the paper trades")
     st.add_argument("--no-refresh", action="store_true", help="use cached nflverse results")
+    from . import record as rec
+    r = sub.add_parser("record", help="record in-game order books for today's games (read-only)")
+    r.add_argument("--week", type=int, help="this week's games (default: games within --horizon-hours)")
+    r.add_argument("--season", type=int)
+    r.add_argument("--game", action="append", help="only this game_id (repeatable)")
+    r.add_argument("--interval", type=float, default=rec.INTERVAL,
+                   help="seconds between best-price requests (one /events request covers every game)")
+    r.add_argument("--book-every", type=float, default=rec.BOOK_EVERY,
+                   help="seconds between order-book requests, rotating over live games (0 = off)")
+    r.add_argument("--pre-minutes", type=float, default=rec.PRE_MINUTES, help="start this long before kickoff")
+    r.add_argument("--max-game-hours", type=float, default=rec.MAX_GAME_HOURS,
+                   help="stop this long after kickoff at the latest")
+    r.add_argument("--horizon-hours", type=float, default=24.0, help="record games kicking off within this window")
+    r.add_argument("--start-now", action="store_true", help="start immediately, not before kickoff (trials)")
+    r.add_argument("--max-minutes", type=float, help="stop after this many minutes (trials); files marked incomplete")
+    r.add_argument("--no-refresh", action="store_true", help="use the cached nflverse schedule")
+    r.add_argument("--out", help="tick directory (default ticks/)")
+    r.add_argument("--log", help="tick log (default logs/polymarket_ticks.jsonl)")
+    t = sub.add_parser("ticks", help="list recorded tick files and verify their hashes")
+    t.add_argument("--log", help="tick log (default logs/polymarket_ticks.jsonl)")
     sub.add_parser("live", help="refuses: live trading is disabled")
     args = ap.parse_args(argv)
-    {"paper": cmd_paper, "settle": cmd_settle, "live": cmd_live}[args.cmd](args)
+    {"paper": cmd_paper, "settle": cmd_settle, "record": cmd_record, "ticks": cmd_ticks,
+     "live": cmd_live}[args.cmd](args)
 
 
 if __name__ == "__main__":

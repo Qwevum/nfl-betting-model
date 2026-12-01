@@ -590,7 +590,10 @@ and the consensus column can't be checked. Those games are always PASS.
 * Team codes match the repo's except the Rams (`lar` becomes `LA`). A game is
   used only if away, home and kickoff (within 90 min) all match. Everything else
   is listed under "Not matched / not used" and logged as `unmatched`.
-* Rate limit: 25 requests/s per IP. A `paper` run makes 1 events call plus 1
+* Rate limit: documented as 25 requests/s per IP, but measured on 2026-12-01
+  (one IP, no keys) `/book` refused requests (429, Cloudflare) above about **20 a
+  minute**, while `/events` took 2 a second for a minute without a refusal.
+  A `paper` run makes 1 events call plus 1
   book call per game. The SDK retries 429/5xx. If a book request still fails,
   that game is listed as not evaluated. If the events request fails, nothing
   is recorded.
@@ -637,5 +640,55 @@ the taker fee.
   * a calibration table (probability bins: mean forecast vs observed)
 * With fewer than 50 scored games it says the numbers are noise. Treat them
   that way.
+
+### Recording in-game prices (`python -m polymarket.run record`)
+
+Read-only data collection for a later in-game study: no model, no decisions, no
+orders. For each game it records from 30 min before kickoff until the market
+stops trading (at most 4.5 h after kickoff):
+
+* **Best bid/ask and market status every 2 s** for every game at once: one
+  `/events` request per NFL week returns them all. Written when they change, and
+  at least once a minute.
+* **The order book** (contracts at the best prices plus 5 levels a side), one
+  `/book` request every 4 s rotating over the games in progress. With 8 games
+  live, each game's depth is refreshed about every 32 s. This is set by the
+  `/book` rate limit above. The SDK's market websocket would be faster but needs
+  API keys.
+* Failed requests are written as `error` rows and the loop backs off. The SDK's
+  own retries are off.
+
+```bash
+python -m polymarket.run record                  # games in the next 24 h; waits between them, then exits
+python -m polymarket.run record --week 13 --game 2026_13_KC_LA
+python -m polymarket.run record --week 13 --start-now --max-minutes 3 --out /tmp/t --log /tmp/t.jsonl   # trial
+python -m polymarket.run ticks                   # list recorded files, check their hashes
+```
+
+Files:
+* `ticks/<run_id>/<game_id>.jsonl.gz`: one JSON row per line, times UTC with
+  milliseconds, prices for LONG = the away team. Row kinds: `top`, `book`, `error`
+  (see the `polymarket/record.py` docstring).
+* `logs/polymarket_ticks.jsonl`: hash-chained, one `tick_file` record per
+  finished file with its SHA-256, row counts, errors, largest gap and why it
+  ended. `python run.py verify-log` checks the chain **and** re-hashes every file.
+* A crash leaves a raw `.jsonl`. The next start finishes it and records it as
+  incomplete.
+
+Matching never guesses: a market is recorded only when away team, home team and
+start time (within 90 min) match exactly one nflverse schedule row, which
+supplies the `game_id`. Game state (score, clock, down) is not recorded live.
+nflverse play-by-play has each play's wall-clock time (`time_of_day`), so the
+prices can be lined up with plays after the game.
+
+Run it on a schedule (Windows; not installed for you). It starts daily at 08:00
+local, records everything kicking off in the next 24 h, and exits. Task
+Scheduler's default "do not start a new instance" stops two recorders from
+running at once. The computer must stay awake through the games.
+
+```powershell
+schtasks /Create /TN "nfl-record" /SC DAILY /ST 08:00 /TR "\"C:\path\to\nfl-betting-model\tools\record_task.cmd\""
+schtasks /Query /TN "nfl-record"      # check;  schtasks /Delete /TN "nfl-record" /F  to remove
+```
 
 Bet only what you can afford to lose.

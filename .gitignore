@@ -8,5 +8,6 @@ reports/dev/
 logs/graded.csv
 .env
 logs/collect_task.log
+logs/record_task.log
 
 .venv/

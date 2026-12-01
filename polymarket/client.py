@@ -81,13 +81,17 @@ def redact(text, creds: Credentials | None = None) -> str:
     return text
 
 
-def make_client(authenticated: bool = False, creds: Credentials | None = None):
-    """A PolymarketUS SDK client pinned to the US hosts. Public-only unless asked otherwise."""
+def make_client(authenticated: bool = False, creds: Credentials | None = None, max_retries: int | None = None):
+    """A PolymarketUS SDK client pinned to the US hosts. Public-only unless asked otherwise.
+
+    max_retries=0 turns off the SDK's own retries (the recorder paces and backs off itself)."""
     try:
         from polymarket_us import PolymarketUS
     except ImportError as e:   # pragma: no cover - depends on the environment
         raise SystemExit("The polymarket-us SDK is not installed: python3 -m pip install -r requirements.txt") from e
     kw = dict(gateway_base_url=GATEWAY, api_base_url=API)
+    if max_retries is not None:
+        kw["max_retries"] = max_retries
     if authenticated:
         creds = creds or load_credentials()
         if not creds.complete:

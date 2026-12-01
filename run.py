@@ -1214,11 +1214,15 @@ def cmd_verify_log(args):
     from nflmodel import experiment
     from nflmodel import paper
     from polymarket import paper as pm_paper
+    from polymarket import record as pm_record
     for path in (store.FORECASTS, store.GAME_FORECASTS, store.LEDGER, store.COLLECTIONS, experiment.LOG,
-                 store.WEATHER_ARCHIVE, paper.STORE, pm_paper.STORE):
+                 store.WEATHER_ARCHIVE, paper.STORE, pm_paper.STORE, pm_record.STORE):
         ok, msg = store.verify(path)
         bad |= not ok
         print(f"{path.relative_to(ROOT)}: {'OK' if ok else 'FAILED'} - {msg}")
+    ok, msg = pm_record.verify_files()
+    bad |= not ok
+    print(f"{pm_record.TICKS.relative_to(ROOT)}/ (files in {pm_record.STORE.name}): {'OK' if ok else 'FAILED'} - {msg}")
     if bad:
         raise SystemExit(1)
 

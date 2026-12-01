@@ -26,7 +26,9 @@ Main CLI: `run.py` (see its docstring and README "Weekly workflow"). Things to k
 - `--now <UTC ISO>` replays a run at a simulated time. Simulated runs record nothing.
 
 Polymarket US paper trading: `python -m polymarket.run paper [--week N] [--dry-run] | settle | live`
-(`live` always refuses).
+(`live` always refuses). In-game price recorder (read-only): `python -m polymarket.run record
+[--week N] [--game ID] [--start-now --max-minutes M --out DIR --log FILE]` and `ticks`. For trial
+runs pass `--out`/`--log` pointing outside the repo so nothing lands in the real log.
 
 ## Architecture
 
@@ -62,6 +64,11 @@ Logs:
 - `weather_forecasts.jsonl`: archived weather forecasts
 - `paper_forecasts.jsonl`: the OL1-paper experiment
 - `polymarket_paper.jsonl`: Polymarket paper trading, kept separate from OL1-paper
+- `polymarket_ticks.jsonl`: one record per finished in-game tick file (`ticks/<run_id>/<game_id>.jsonl.gz`)
+  with its SHA-256; `verify-log` also re-hashes the files
+
+Polymarket rate limits (measured 2026-12-01, one IP, no keys): `/book` returns 429 above about
+20 requests a minute; `/events` handled 2 a second. Pace any new polling code accordingly.
 
 **Settings.** `nflmodel/config.py` holds a validated frozen dataclass. A repo-root `settings.toml`
 overrides it, and unknown keys are errors. Its `[polymarket]` table is skipped there and validated by
