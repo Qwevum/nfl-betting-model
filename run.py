@@ -9,7 +9,7 @@
   python run.py grade [--season S --weeks A-B]       forecasts, recommendations and wagers, graded separately
   python run.py coverage --season S --weeks A-B      which slate games have horizon-eligible forecasts
   python run.py place --forecast ID --stake U        record a wager you actually placed
-  python run.py verify-log                           check the hash chains of history and ledger
+  python run.py verify-log                           check the hash chains of history, ledgers and paper logs
   python run.py collect [--days 7]                   snapshot odds + injuries for upcoming games (no model)
   python run.py check-live                           is the live bookmaker feed configured and usable?
 """
@@ -1213,8 +1213,9 @@ def cmd_verify_log(args):
     bad = False
     from nflmodel import experiment
     from nflmodel import paper
+    from polymarket import paper as pm_paper
     for path in (store.FORECASTS, store.GAME_FORECASTS, store.LEDGER, store.COLLECTIONS, experiment.LOG,
-                 store.WEATHER_ARCHIVE, paper.STORE):
+                 store.WEATHER_ARCHIVE, paper.STORE, pm_paper.STORE):
         ok, msg = store.verify(path)
         bad |= not ok
         print(f"{path.relative_to(ROOT)}: {'OK' if ok else 'FAILED'} - {msg}")

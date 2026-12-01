@@ -1,0 +1,136 @@
+"""Polymarket US access through the official `polymarket-us` SDK (2.4.x).
+
+Only Polymarket US hosts are used: the public gateway (gateway.polymarket.us) for market data
+and the authenticated API (api.polymarket.us) for account endpoints. The paper flow needs only
+public data, so it never loads credentials.
+
+Credentials (needed only by authenticated endpoints, none of which this package calls yet):
+  POLYMARKET_KEY_ID       the API key id
+  POLYMARKET_PRIVATE_KEY  the base64 Ed25519 private key, passed to the SDK as `secret_key`
+read from the environment or from `.env` at the repo root (gitignored). Values are never
+printed, logged or stored: Credentials.__repr__ hides them and redact() scrubs any text.
+
+Live trading is disabled: place_order() always refuses, whatever is configured.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ENV_FILE = ROOT / ".env"
+KEY_ID_VAR = "POLYMARKET_KEY_ID"
+PRIVATE_KEY_VAR = "POLYMARKET_PRIVATE_KEY"
+GATEWAY = "https://gateway.polymarket.us"
+API = "https://api.polymarket.us"
+PAGE = 100
+
+
+class LiveTradingDisabled(RuntimeError):
+    pass
+
+
+class NotSettled(LookupError):
+    """The exchange has no settlement price for the market yet."""
+
+
+@dataclass(frozen=True)
+class Credentials:
+    key_id: str | None = field(default=None, repr=False)
+    private_key: str | None = field(default=None, repr=False)
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.key_id and self.private_key)
+
+    def __repr__(self) -> str:
+        return f"Credentials(key_id={'set' if self.key_id else 'missing'}, " \
+               f"private_key={'set' if self.private_key else 'missing'})"
+
+
+def _env_file_values(path: Path) -> dict[str, str]:
+    out = {}
+    if not path.exists():
+        return out
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip().removeprefix("export ").strip()] = v.strip().strip("'\"")
+    return out
+
+
+def load_credentials(env_file: Path | None = None) -> Credentials:
+    """Environment variables first, then `.env`. Never prints anything."""
+    file_vals = _env_file_values(env_file or ENV_FILE)
+    vals = {}
+    for name in (KEY_ID_VAR, PRIVATE_KEY_VAR):
+        v = os.environ.get(name)
+        vals[name] = (v if v is not None else file_vals.get(name, "")).strip() or None
+    return Credentials(vals[KEY_ID_VAR], vals[PRIVATE_KEY_VAR])
+
+
+def redact(text, creds: Credentials | None = None) -> str:
+    text = str(text)
+    creds = creds or load_credentials()
+    for secret in (creds.key_id, creds.private_key):
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
+def make_client(authenticated: bool = False, creds: Credentials | None = None):
+    """A PolymarketUS SDK client pinned to the US hosts. Public-only unless asked otherwise."""
+    try:
+        from polymarket_us import PolymarketUS
+    except ImportError as e:   # pragma: no cover - depends on the environment
+        raise SystemExit("The polymarket-us SDK is not installed: python3 -m pip install -r requirements.txt") from e
+    kw = dict(gateway_base_url=GATEWAY, api_base_url=API)
+    if authenticated:
+        creds = creds or load_credentials()
+        if not creds.complete:
+            raise SystemExit(f"Set {KEY_ID_VAR} and {PRIVATE_KEY_VAR} (environment or .env) for authenticated calls.")
+        kw.update(key_id=creds.key_id, secret_key=creds.private_key)
+    return PolymarketUS(**kw)
+
+
+# ---------------------------------------------------------------- public reads
+
+def week_events(client, week: int) -> list[dict]:
+    """Open NFL game events tagged `nfl-week-{week}` (markets and sides are embedded)."""
+    out, offset = [], 0
+    while True:
+        resp = client.events.list({"tagSlug": f"nfl-week-{int(week)}", "active": True, "closed": False,
+                                   "limit": PAGE, "offset": offset})
+        page = (resp or {}).get("events") or []
+        out.extend(page)
+        if len(page) < PAGE:
+            return out
+        offset += PAGE
+
+
+def book(client, slug: str) -> dict:
+    return (client.markets.book(slug) or {}).get("marketData") or {}
+
+
+def settlement(client, slug: str) -> float:
+    """The LONG side's settlement price. Raises NotSettled while the exchange has none (HTTP 404)."""
+    try:
+        resp = client.markets.settlement(slug)
+    except Exception as e:
+        if type(e).__name__ == "NotFoundError" or getattr(e, "status_code", None) == 404:
+            raise NotSettled(slug) from e
+        raise
+    v = (resp or {}).get("settlement")
+    if v is None:
+        raise NotSettled(slug)
+    return float(v)
+
+
+# ---------------------------------------------------------------- live trading
+
+def place_order(*_args, **_kwargs):
+    """Hard refusal. Live order placement is not implemented and must not be reachable."""
+    raise LiveTradingDisabled("Live trading is disabled in this build: paper mode only. No order was sent.")

@@ -1,0 +1,61 @@
+"""Edge per contract on a Polymarket US NFL game market.
+
+A team contract pays $1 if the team wins, $0.50 on a tie, $0 otherwise, so its expected payout is
+    E = p_win + 0.5 x p_tie.
+Buying at price p as a taker costs p + fee, with the API taker fee (docs.polymarket.us/fees)
+    fee = coefficient x C x p x (1 - p), rounded to the cent with banker's rounding.
+Edge per contract = E - p - fee/C. The temporary API taker rebate is ignored on purpose.
+"""
+from __future__ import annotations
+
+import math
+from decimal import ROUND_HALF_EVEN, Decimal
+
+
+def expected_payout(p_win: float, p_tie: float) -> float:
+    return p_win + 0.5 * p_tie
+
+
+def fee_exact(contracts: float, price: float, coefficient: float) -> float:
+    return coefficient * contracts * price * (1.0 - price)
+
+
+def taker_fee(contracts: float, price: float, coefficient: float) -> float:
+    """Fee charged on one fill, rounded to $0.01 half-to-even (as the exchange does)."""
+    exact = Decimal(repr(coefficient)) * Decimal(repr(contracts)) * Decimal(repr(price)) * \
+        (Decimal(1) - Decimal(repr(price)))
+    return float(exact.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
+
+
+def edge_per_contract(payout: float, price: float, coefficient: float, contracts: float | None = None) -> float:
+    """E - p - fee per contract. Without `contracts` the unrounded fee rate is used (screening);
+    with it, the rounded fee for that order size (final check)."""
+    if contracts is None:
+        return payout - price - coefficient * price * (1.0 - price)
+    return payout - price - taker_fee(contracts, price, coefficient) / contracts
+
+
+def american_to_prob(odds) -> float | None:
+    """Implied probability (with vig) of an American price; None if missing or invalid."""
+    try:
+        a = float(odds)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(a) or -100 < a < 100:
+        return None
+    return -a / (-a + 100) if a < 0 else 100 / (a + 100)
+
+
+def novig(away_ml, home_ml) -> tuple[float | None, float | None]:
+    """No-vig (multiplicative) probabilities from the two consensus moneylines.
+
+    A US two-way moneyline refunds ties, so these are P(win | no tie), and comparable to a
+    Polymarket price only up to the tie probability (~0.3% for an NFL game)."""
+    a, h = american_to_prob(away_ml), american_to_prob(home_ml)
+    if a is None or h is None:
+        return None, None
+    return a / (a + h), h / (a + h)
+
+
+def on_tick(price: float, tick: float) -> bool:
+    return abs(price / tick - round(price / tick)) < 1e-6

@@ -2,3 +2,4 @@
 pandas>=2.0
 numpy>=1.24
 pyarrow>=12
+polymarket-us==2.4.1   # Polymarket US SDK (polymarket/); public market data needs no keys

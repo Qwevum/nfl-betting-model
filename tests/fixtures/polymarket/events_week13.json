@@ -1,0 +1,325 @@
+{
+ "events": [
+  {
+   "id": "288032",
+   "ticker": "nfl-kc-lar-2026-12-03",
+   "slug": "nfl-kc-lar-2026-12-03",
+   "title": "KC Chiefs vs. LA Rams",
+   "startDate": "2026-12-04T01:15:00Z",
+   "endDate": "2026-12-04T04:59:00Z",
+   "active": true,
+   "closed": false,
+   "archived": false,
+   "category": "sports",
+   "startTime": "2026-12-04T01:15:00Z",
+   "seriesSlug": "nfl-2025",
+   "gameId": 19634,
+   "period": "NS",
+   "tags": [
+    {
+     "id": "1",
+     "label": "NFL",
+     "slug": "nfl"
+    },
+    {
+     "id": "2",
+     "label": "Sports",
+     "slug": "sports"
+    },
+    {
+     "id": "3",
+     "label": "Games",
+     "slug": "games"
+    },
+    {
+     "id": "13",
+     "label": "Football",
+     "slug": "football"
+    },
+    {
+     "id": "2119",
+     "label": "Week 13",
+     "slug": "nfl-week-13"
+    }
+   ],
+   "markets": [
+    {
+     "id": "2698589",
+     "question": "Who will win in the upcoming football event Kansas City Chiefs vs Los Angeles Rams scheduled for December 4, 2026 at 1:15 AM UTC?",
+     "slug": "aec-nfl-kc-lar-2026-12-03",
+     "active": true,
+     "closed": false,
+     "archived": false,
+     "marketType": "moneyline",
+     "orderPriceMinTickSize": 0.0025,
+     "gameStartTime": "2026-12-04T01:15:00Z",
+     "sportsMarketType": "football_team_full_game_winner",
+     "outcomes": "[\"Chiefs\",\"Rams\"]",
+     "outcomePrices": "[\"0.5500\",\"0.5525\"]",
+     "status": "MARKET_STATUS_OPEN",
+     "description": "This market will settle to the winner of the Kansas City Chiefs vs Los Angeles Rams professional football game scheduled for December 3, 2026 at 8:15PM ET (as of the listing of the event's first instrument). Overtime is included if played. If the game ends in a tie, the market will settle to $0.50. If the game is delayed, postponed, suspended or otherwise rescheduled to a date and time not within two days of the originally scheduled date and time, the market will settle to the last fair market price. Outcome sourced from the relevant governing body.",
+     "marketSides": [
+      {
+       "id": "5396560",
+       "identifier": "aec-nfl-kc-lar-2026-12-03",
+       "description": "Chiefs",
+       "price": "0.5500",
+       "long": true,
+       "teamId": 63,
+       "quote": {
+        "value": "0.5525",
+        "currency": "USD"
+       },
+       "tradable": true,
+       "team": {
+        "id": 63,
+        "name": "Kansas City Chiefs",
+        "abbreviation": "kc",
+        "league": "nfl",
+        "safeName": "KC Chiefs",
+        "ordering": "away",
+        "displayAbbreviation": "KC"
+       }
+      },
+      {
+       "id": "5396561",
+       "identifier": "aec-nfl-kc-lar-2026-12-03",
+       "description": "Rams",
+       "price": "0.5525",
+       "long": false,
+       "teamId": 64,
+       "quote": {
+        "value": "0.45",
+        "currency": "USD"
+       },
+       "tradable": true,
+       "team": {
+        "id": 64,
+        "name": "Los Angeles Rams",
+        "abbreviation": "lar",
+        "league": "nfl",
+        "safeName": "LA Rams",
+        "ordering": "home",
+        "displayAbbreviation": "LAR"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "299421",
+   "ticker": "nfl-jax-chi-2026-12-06",
+   "slug": "nfl-jax-chi-2026-12-06",
+   "title": "JAC Jaguars vs. CHI Bears",
+   "startDate": "2026-12-06T18:00:00Z",
+   "endDate": "2026-12-07T04:59:00Z",
+   "active": true,
+   "closed": false,
+   "archived": false,
+   "category": "sports",
+   "startTime": "2026-12-06T18:00:00Z",
+   "seriesSlug": "nfl-2025",
+   "gameId": 19636,
+   "period": "NS",
+   "tags": [
+    {
+     "id": "1",
+     "label": "NFL",
+     "slug": "nfl"
+    },
+    {
+     "id": "2",
+     "label": "Sports",
+     "slug": "sports"
+    },
+    {
+     "id": "3",
+     "label": "Games",
+     "slug": "games"
+    },
+    {
+     "id": "13",
+     "label": "Football",
+     "slug": "football"
+    },
+    {
+     "id": "2119",
+     "label": "Week 13",
+     "slug": "nfl-week-13"
+    }
+   ],
+   "markets": [
+    {
+     "id": "2798890",
+     "question": "Who will win in the upcoming football event Jacksonville Jaguars vs Chicago Bears scheduled for December 6, 2026 at 6:00 PM UTC?",
+     "slug": "aec-nfl-jax-chi-2026-12-06",
+     "active": true,
+     "closed": false,
+     "archived": false,
+     "marketType": "moneyline",
+     "orderPriceMinTickSize": 0.0025,
+     "gameStartTime": "2026-12-06T18:00:00Z",
+     "sportsMarketType": "football_team_full_game_winner",
+     "outcomes": "[\"Jaguars\",\"Bears\"]",
+     "outcomePrices": "[\"0.3650\",\"0.3700\"]",
+     "status": "MARKET_STATUS_OPEN",
+     "description": "This market will settle to the winner of the Jacksonville Jaguars vs Chicago Bears professional football game scheduled for December 6, 2026 at 1:00PM ET (as of the listing of the event's first instrument). Overtime is included if played. If the game ends in a tie, the market will settle to $0.50. If the game is delayed, postponed, suspended or otherwise rescheduled to a date and time not within 48 hours of the originally scheduled date and time, the market will settle to the last fair market price. Outcome sourced from the relevant governing body.",
+     "marketSides": [
+      {
+       "id": "5597160",
+       "identifier": "aec-nfl-jax-chi-2026-12-06",
+       "description": "Jaguars",
+       "price": "0.3650",
+       "long": true,
+       "teamId": 62,
+       "quote": {
+        "value": "0.3700",
+        "currency": "USD"
+       },
+       "tradable": true,
+       "team": {
+        "id": 62,
+        "name": "Jacksonville Jaguars",
+        "abbreviation": "jax",
+        "league": "nfl",
+        "safeName": "JAC Jaguars",
+        "ordering": "away",
+        "displayAbbreviation": "JAX"
+       }
+      },
+      {
+       "id": "5597161",
+       "identifier": "aec-nfl-jax-chi-2026-12-06",
+       "description": "Bears",
+       "price": "0.3700",
+       "long": false,
+       "teamId": 53,
+       "quote": {
+        "value": "0.635",
+        "currency": "USD"
+       },
+       "tradable": true,
+       "team": {
+        "id": 53,
+        "name": "Chicago Bears",
+        "abbreviation": "chi",
+        "league": "nfl",
+        "safeName": "CHI Bears",
+        "ordering": "home",
+        "displayAbbreviation": "CHI"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "299427",
+   "ticker": "nfl-buf-ne-2026-12-06",
+   "slug": "nfl-buf-ne-2026-12-06",
+   "title": "BUF Bills vs. NE Patriots",
+   "startDate": "2026-12-06T21:25:00Z",
+   "endDate": "2026-12-07T04:59:00Z",
+   "active": true,
+   "closed": false,
+   "archived": false,
+   "category": "sports",
+   "startTime": "2026-12-06T21:25:00Z",
+   "seriesSlug": "nfl-2025",
+   "gameId": 19645,
+   "period": "NS",
+   "tags": [
+    {
+     "id": "1",
+     "label": "NFL",
+     "slug": "nfl"
+    },
+    {
+     "id": "2",
+     "label": "Sports",
+     "slug": "sports"
+    },
+    {
+     "id": "3",
+     "label": "Games",
+     "slug": "games"
+    },
+    {
+     "id": "13",
+     "label": "Football",
+     "slug": "football"
+    },
+    {
+     "id": "2119",
+     "label": "Week 13",
+     "slug": "nfl-week-13"
+    }
+   ],
+   "markets": [
+    {
+     "id": "2798896",
+     "question": "Who will win in the upcoming football event Buffalo Bills vs New England Patriots scheduled for December 6, 2026 at 9:25 PM UTC?",
+     "slug": "aec-nfl-buf-ne-2026-12-06",
+     "active": true,
+     "closed": false,
+     "archived": false,
+     "marketType": "moneyline",
+     "orderPriceMinTickSize": 0.0025,
+     "gameStartTime": "2026-12-06T21:25:00Z",
+     "sportsMarketType": "football_team_full_game_winner",
+     "outcomes": "[\"Bills\",\"Patriots\"]",
+     "outcomePrices": "[\"0.8125\",\"0.8150\"]",
+     "status": "MARKET_STATUS_OPEN",
+     "description": "This market will settle to the winner of the Buffalo Bills vs New England Patriots professional football game scheduled for December 6, 2026 at 4:25PM ET (as of the listing of the event's first instrument). Overtime is included if played. If the game ends in a tie, the market will settle to $0.50. If the game is delayed, postponed, suspended or otherwise rescheduled to a date and time not within 48 hours of the originally scheduled date and time, the market will settle to the last fair market price. Outcome sourced from the relevant governing body.",
+     "marketSides": [
+      {
+       "id": "5597172",
+       "identifier": "aec-nfl-buf-ne-2026-12-06",
+       "description": "Bills",
+       "price": "0.8125",
+       "long": true,
+       "teamId": 51,
+       "quote": {
+        "value": "0.8150",
+        "currency": "USD"
+       },
+       "tradable": true,
+       "team": {
+        "id": 51,
+        "name": "Buffalo Bills",
+        "abbreviation": "buf",
+        "league": "nfl",
+        "safeName": "BUF Bills",
+        "ordering": "away",
+        "displayAbbreviation": "BUF"
+       }
+      },
+      {
+       "id": "5597173",
+       "identifier": "aec-nfl-buf-ne-2026-12-06",
+       "description": "Patriots",
+       "price": "0.8150",
+       "long": false,
+       "teamId": 69,
+       "quote": {
+        "value": "0.1875",
+        "currency": "USD"
+       },
+       "tradable": true,
+       "team": {
+        "id": 69,
+        "name": "New England Patriots",
+        "abbreviation": "ne",
+        "league": "nfl",
+        "safeName": "NE Patriots",
+        "ordering": "home",
+        "displayAbbreviation": "NE"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

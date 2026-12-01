@@ -166,6 +166,7 @@ def load_settings(path: Path | None = None, **overrides) -> Settings:
     data = {}
     if path.exists():
         data = tomllib.loads(path.read_text())
+        data.pop("polymarket", None)   # [polymarket] table: polymarket/config.py validates it
         unknown = set(data) - {f.name for f in fields(Settings)}
         if unknown:
             raise SettingsError(f"unknown settings in {path.name}: {sorted(unknown)}")

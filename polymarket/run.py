@@ -1,0 +1,286 @@
+"""Polymarket US paper trading for the NFL game forecasts.
+
+  python -m polymarket.run paper [--week N] [--season S] [--snapshot DIR] [--dry-run]
+      Match the latest recorded `python run.py forecast` run to this week's Polymarket US game
+      markets, print the decision table and append it to logs/polymarket_paper.jsonl.
+  python -m polymarket.run settle [--no-refresh]
+      Fetch exchange settlements for past paper evaluations, record them with the game result,
+      and print P&L, ROI, hit rate, Brier scores and calibration.
+  python -m polymarket.run live
+      Refuses. Live order placement is not implemented.
+
+Only public Polymarket US endpoints are called (no API keys needed for paper mode).
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+from nflmodel import store
+from nflmodel.report import table
+from nflmodel.timeutil import fmt, now_utc, parse_utc
+
+from . import client as pm, config, edge, markets, paper
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+# ---------------------------------------------------------------- forecast input
+
+def latest_forecasts(season: int | None = None, week: int | None = None,
+                     path: Path | None = None, snapshots: Path | None = None) -> tuple[pd.DataFrame, dict]:
+    """Rows of the latest recorded `forecast` run (optionally the latest covering season/week),
+    joined with the nflverse consensus moneylines from that run's snapshot."""
+    path = path or store.GAME_FORECASTS
+    ok, msg = store.verify(path)
+    if not ok:
+        raise SystemExit(f"{path.name} failed verification ({msg}); refusing to use it")
+    recs = [r for r in store.read(path) if r["kind"] == "game_forecast"]
+    df = pd.DataFrame([{**r["data"], "recorded_utc": r["recorded_utc"], "hash": r["hash"], "seq": r["seq"]}
+                       for r in recs])
+    if df.empty:
+        raise SystemExit(f"No game forecasts in {path.relative_to(ROOT) if path.is_relative_to(ROOT) else path}; "
+                         "run `python run.py forecast` first.")
+    if season is not None:
+        df = df[df["season"] == season]
+    if week is not None:
+        df = df[df["week"] == week]
+    if df.empty:
+        raise SystemExit("No recorded game forecasts for that season/week; run `python run.py forecast`.")
+    run_id = df.loc[df["seq"].idxmax(), "run_id"]
+    fc = df[df["run_id"] == run_id].copy()
+    meta = {"run_id": run_id, "snapshot_id": fc["snapshot_id"].iloc[0],
+            "prediction_completed_utc": fc["prediction_completed_utc"].iloc[0], "source": str(path.name)}
+    sched = (snapshots or store.SNAPSHOTS) / run_id / "schedule_rows.csv"
+    return _with_consensus(fc, sched), meta
+
+
+def snapshot_forecasts(directory: Path) -> tuple[pd.DataFrame, dict]:
+    """Forecasts straight from a snapshot folder (game_forecasts.csv + schedule_rows.csv)."""
+    fc = pd.read_csv(directory / "game_forecasts.csv")
+    meta_path = directory / "meta.json"
+    import json
+    meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+    fc["run_id"] = directory.name
+    done = meta.get("prediction_completed_utc")
+    if not done:
+        raise SystemExit(f"{meta_path} has no prediction_completed_utc; cannot check forecast age")
+    return _with_consensus(fc, directory / "schedule_rows.csv"), {
+        "run_id": directory.name, "snapshot_id": None, "prediction_completed_utc": done, "source": str(directory)}
+
+
+def _with_consensus(fc: pd.DataFrame, sched: Path) -> pd.DataFrame:
+    if sched.exists():
+        ml = pd.read_csv(sched, usecols=lambda c: c in {"game_id", "away_moneyline", "home_moneyline"})
+        fc = fc.drop(columns=[c for c in ("away_moneyline", "home_moneyline") if c in fc]).merge(
+            ml, on="game_id", how="left")
+    else:
+        print(f"  ! {sched} not found: sportsbook consensus column will be empty")
+        fc["away_moneyline"] = fc["home_moneyline"] = None
+    return fc
+
+
+# ---------------------------------------------------------------- paper
+
+def _pct(x):
+    return "" if x is None or pd.isna(x) else f"{x * 100:.1f}%"
+
+
+def decision_table(evals: list[dict], min_edge: float, fee: float) -> str:
+    rows = []
+    for d in evals:
+        sd = d["side"]
+        model = d["payout_away"] if sd == "away" else d["payout_home"] if sd == "home" else None
+        cons = d["consensus_away"] if sd == "away" else d["consensus_home"] if sd == "home" else None
+        book_only = (cons is not None and d["price"] is not None
+                     and cons - d["price"] - fee * d["price"] * (1 - d["price"]) >= min_edge)
+        e = "" if d["edge"] is None else f"{d['edge']:+.3f}" + ("*" if book_only else "")
+        size = f"{d['contracts']} @ {d['price']:.4f} = ${d['cost']:.2f}" if d["contracts"] else ""
+        action = d["action"] + (f" ({d['reasons']})" if d["reasons"] else "")
+        rows.append([f"{d['away_team']} @ {d['home_team']}", d["team"] or "-", _pct(model), _pct(cons),
+                     "" if d["price"] is None else f"{d['price']:.4f}", e, size, action])
+    return table(rows, ["Game", "Side", "Model prob", "Book consensus", "Polymarket", "Edge", "Suggested size",
+                        "Action"], "llrrrrrl")
+
+
+def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now=None, settings=None) -> list[dict]:
+    s = settings or config.load()
+    now = now or now_utc()
+    if forecasts is not None:
+        fc, meta = forecasts
+    elif args.snapshot:
+        fc, meta = snapshot_forecasts(Path(args.snapshot))
+    else:
+        fc, meta = latest_forecasts(args.season, args.week)
+    age_h = (now - parse_utc(meta["prediction_completed_utc"])).total_seconds() / 3600
+    if age_h > s.max_forecast_age_hours:
+        raise SystemExit(f"Forecast run {meta['run_id']} is {age_h:.0f} h old (> {s.max_forecast_age_hours:g} h); "
+                         "run `python run.py forecast` again.")
+    if args.season is not None:
+        fc = fc[fc["season"] == args.season]
+    week = args.week if args.week is not None else int(fc["week"].min())
+    fc = fc[fc["week"] == week]
+    if fc.empty:
+        raise SystemExit(f"Forecast run {meta['run_id']} has no games in week {week}.")
+    season = int(fc["season"].iloc[0]) if len(fc) else args.season
+    no_prob = fc[fc[["p_home", "p_away", "p_tie"]].isna().any(axis=1)]
+    fc = fc.drop(no_prob.index)
+    client = client or pm.make_client()
+    events = pm.week_events(client, week)
+    mk, problems = markets.parse_events(events)
+    pairs, unmatched = markets.match(fc, mk, s.kickoff_match_minutes)
+    problems += unmatched + [markets.Problem(g, "forecast has no win probabilities") for g in no_prob["game_id"]]
+
+    state = paper.book_state(ledger, today=fmt(now)[:10])
+    bankroll = s.bankroll + state["pnl"]
+    loss_hit = state["pnl_today"] <= -s.daily_loss_limit_fraction * s.bankroll
+    tops = {m.market_slug: markets.top_of_book(pm.book(client, m.market_slug)) for _, m in pairs}
+
+    def best_edge(pair):
+        r, m = pair
+        t = tops[m.market_slug]
+        vals = []
+        for sd, p_win in (("away", r["p_away"]), ("home", r["p_home"])):
+            price = t.side(sd)[0]
+            if price is not None:
+                vals.append(edge.edge_per_contract(edge.expected_payout(p_win, r["p_tie"]), price,
+                                                         s.taker_fee_coefficient))
+        return max(vals, default=-1.0)
+
+    week_cost = state["week_cost"].get((season, week), 0.0)
+    evals = []
+    for r, m in sorted(pairs, key=best_edge, reverse=True):   # best edges get the weekly room first
+        d = paper.evaluate(r, m, tops[m.market_slug], s, now=now, bankroll=bankroll, week_open_cost=week_cost,
+                           already_open=m.market_slug in state["open"], loss_limit_hit=loss_hit)
+        week_cost += d["cost"]
+        evals.append(d)
+    evals.sort(key=lambda d: (d["kickoff_utc"], d["game_id"]))
+
+    print(f"\n=== Polymarket US paper: {season} week {week} ===  forecasts {meta['run_id']} "
+          f"({age_h:.0f} h old)  |  bankroll ${bankroll:,.2f}  |  open cost this week ${week_cost:,.2f} "
+          f"of ${s.max_week_exposure_fraction * bankroll:,.2f}\n")
+    print(decision_table(evals, s.min_edge, s.taker_fee_coefficient))
+    print("\nModel prob / Book consensus are for the Side team. Model prob = P(win) + 0.5 P(tie). "
+          "Polymarket = price to buy that team now (best ask, or 1 - best bid for the home team).\n"
+          "Edge = model prob - price - taker fee, $ per $1 contract. * = the sportsbook consensus alone shows "
+          "that edge too: it is a book-vs-Polymarket disagreement, not model skill (the model is anchored to "
+          "the consensus and has no demonstrated edge over the closing line).")
+    if loss_hit:
+        print(f"  ! Daily loss limit reached (settled today: ${state['pnl_today']:,.2f}); no new paper trades.")
+    if problems:
+        print("\nNot matched / not used (never guessed):")
+        for p in problems:
+            print(f"  - {p.what}: {p.reason}")
+    if args.dry_run:
+        print("\nDry run: nothing recorded.")
+        return evals
+    path = ledger or paper.STORE
+    when = fmt(now_utc())
+    run_id = when.replace(":", "").replace("-", "") + "_pm"
+    store.append(path, "run", [{"run_id": run_id, "season": season, "week": week, "forecast_run_id": meta["run_id"],
+                                "forecast_snapshot_id": meta["snapshot_id"], "forecast_source": meta["source"],
+                                "forecast_completed_utc": meta["prediction_completed_utc"], "bankroll": bankroll,
+                                "evaluated": len(evals), "trades": sum(1 for d in evals if d["contracts"]),
+                                "unmatched": len(problems), "settings": str(vars(s))}], recorded_utc=when)
+    store.append(path, "evaluation", [{"run_id": run_id, **d} for d in evals], recorded_utc=when)
+    if problems:
+        store.append(path, "unmatched", [{"run_id": run_id, "season": season, "week": week, "what": p.what,
+                                          "reason": p.reason} for p in problems], recorded_utc=when)
+    print(f"\nRecorded {len(evals)} evaluations ({sum(1 for d in evals if d['contracts'])} paper trades) "
+          f"to {path.relative_to(ROOT) if path.is_relative_to(ROOT) else path}")
+    return evals
+
+
+# ---------------------------------------------------------------- settle
+
+def _results(refresh: bool) -> dict:
+    from nflmodel.data import load_games
+    g = load_games(refresh=refresh)
+    return dict(zip(g["game_id"], g["result"]))
+
+
+def cmd_settle(args, client=None, ledger: Path | None = None, results: dict | None = None, now=None) -> dict:
+    now = now or now_utc()
+    settled = paper.settlements(ledger)
+    todo = {}
+    for r in paper.records(ledger, "evaluation"):
+        d = r["data"]
+        if d["market_slug"] not in settled and parse_utc(d["kickoff_utc"]) < now:
+            todo[d["market_slug"]] = d
+    new, pending = [], []
+    if todo:
+        client = client or pm.make_client()
+        results = results if results is not None else _results(not args.no_refresh)
+        for slug, d in todo.items():
+            try:
+                v = pm.settlement(client, slug)
+            except pm.NotSettled:
+                pending.append(slug)
+                continue
+            new.append(paper.settlement_record(d, v, results.get(d["game_id"])))
+    if new:
+        store.append(ledger or paper.STORE, "settlement", new)
+    print(f"Settled {len(new)} market(s); {len(pending)} not settled by the exchange yet.")
+    for p in pending:
+        print(f"  - pending: {p}")
+    sc = paper.score(ledger)
+    print_score(sc)
+    return sc
+
+
+def print_score(sc: dict) -> None:
+    def f(x, spec):
+        return "n/a" if x is None else format(x, spec)
+    print(f"\nPaper trades settled: {sc['n_trades']}  |  cost ${sc['cost']:,.2f}  |  P&L ${sc['pnl']:+,.2f}  |  "
+          f"ROI {f(sc['roi'], '+.1%')}  |  hit rate {f(sc['hit_rate'], '.1%')} (ties: {sc['ties']})")
+    if sc["trades"]:
+        print(table([[t["game_id"], t["team"], str(t["contracts"]), f"{t['price']:.4f}", f"{t['cost']:.2f}",
+                      f"{t['settle']:g}", f"{t['pnl']:+.2f}"] for t in sc["trades"]],
+                    ["Game", "Team", "Contracts", "Price", "Cost $", "Settled", "P&L $"], "llrrrrr"))
+    b = sc["brier"]
+    print(f"\nScored games (last pre-kickoff evaluation, settled, result known): {sc['n_games']}")
+    print(f"Brier score, away side (lower is better): model {f(b['model'], '.4f')}  |  "
+          f"Polymarket mid {f(b['polymarket'], '.4f')}  |  sportsbook consensus {f(b['consensus'], '.4f')}")
+    for k, rows in sc["calibration"].items():
+        if rows:
+            print(f"\nCalibration - {k}")
+            print(table([[r["bin"], str(r["n"]), f"{r['mean_prob']:.3f}", f"{r['observed']:.3f}"] for r in rows],
+                        ["Prob bin", "Games", "Mean prob", "Observed"], "lrrr"))
+    for m in sc["mismatches"]:
+        print(f"  ! {m['market_slug']}: {m['check']} (settled {m['settlement_long']}, result {m['result']})")
+    if sc["n_games"] < 50:
+        print("\nFewer than 50 scored games: these numbers are noise, not evidence of edge.")
+
+
+def cmd_live(_args):
+    try:
+        pm.place_order()
+    except pm.LiveTradingDisabled as e:
+        raise SystemExit(str(e))
+
+
+def main(argv=None):
+    for st in (sys.stdout, sys.stderr):
+        try:
+            st.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+    ap = argparse.ArgumentParser(prog="python -m polymarket.run", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("paper", help="paper decisions for this week's games (records to the paper ledger)")
+    p.add_argument("--week", type=int); p.add_argument("--season", type=int)
+    p.add_argument("--snapshot", help="use snapshots/<run> directly instead of logs/game_forecasts.jsonl")
+    p.add_argument("--dry-run", action="store_true", help="print the table, record nothing")
+    st = sub.add_parser("settle", help="record exchange settlements and score the paper trades")
+    st.add_argument("--no-refresh", action="store_true", help="use cached nflverse results")
+    sub.add_parser("live", help="refuses: live trading is disabled")
+    args = ap.parse_args(argv)
+    {"paper": cmd_paper, "settle": cmd_settle, "live": cmd_live}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()
