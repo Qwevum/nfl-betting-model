@@ -1,0 +1,14 @@
+{
+  "consensus.csv": "7919b332646e70b5d44c5176b8cfa80c46b578796f3019f2bf7f5f38b73248fb",
+  "injuries.parquet": "f590b3623cca888dbf83e3cf4ad02f83089f914b8a9c75d32f428921f502c80b",
+  "inputs_rejected.csv": "f9e969ffa45742bd7e261131a3c8f5007caf3e0e5862e910b3d89558bee7aa12",
+  "meta.json": "788d8d51ccd0d56e6760ce62899ce8e49ae9e4772677cfb702beb5c89ed6b926",
+  "odds_manual.csv": "74e0e2409ac9b6698e83ca982b2b2ec22c929ea10ff81c63ae34c97df8904a3d",
+  "offers_raw.csv": "58045f77c4e76cdb498ab4befda8f50e5b7d1f90c95bf7a707577003a9809cb6",
+  "offers_rejected.csv": "5e2fa7b7484fbf3debbf543a9d72cc83ff648058af2c87d3b11abb889717024f",
+  "offers_valid.csv": "90327b5eb4a8628b01bbe0eee36b103761716c3d5c511f6ad58b356dfc7ffdd1",
+  "schedule_rows.csv": "30a888d26287ca30cfe726117f039770924fe48511f82e8e604fe239f442e830",
+  "sources.json": "2a539d3df30aeea009ec72eb2b2ce87eac401e1aa6f05c774b64240008faec4c",
+  "weather_accepted.csv": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6",
+  "weather_manual.csv": "40d1913eeb0ea864fbae55d85a66f46e75dd923de1dbc4c06f12fc8eabfe8937"
+}

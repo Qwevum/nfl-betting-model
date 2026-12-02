@@ -1,0 +1,13 @@
+game_id,book,market,side,point,price,source,odds_time
+2026_05_BAL_ATL,consensus,spread,home,-3.0,-120.0,consensus,
+2026_05_BAL_ATL,consensus,spread,away,3.0,100.0,consensus,
+2026_05_BAL_ATL,consensus,ml,home,,-175.0,consensus,
+2026_05_BAL_ATL,consensus,ml,away,,145.0,consensus,
+2026_05_BAL_ATL,consensus,total,over,43.5,-110.0,consensus,
+2026_05_BAL_ATL,consensus,total,under,43.5,-110.0,consensus,
+2026_05_BUF_LA,consensus,spread,home,-3.0,-120.0,consensus,
+2026_05_BUF_LA,consensus,spread,away,3.0,100.0,consensus,
+2026_05_BUF_LA,consensus,ml,home,,-175.0,consensus,
+2026_05_BUF_LA,consensus,ml,away,,145.0,consensus,
+2026_05_BUF_LA,consensus,total,over,54.5,-115.0,consensus,
+2026_05_BUF_LA,consensus,total,under,54.5,-105.0,consensus,
