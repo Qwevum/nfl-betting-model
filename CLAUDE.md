@@ -120,8 +120,10 @@ Edge and trading rules:
   committed there, on `main`. On `polymarket-live`, never append to a log: use `paper --dry-run`,
   `live` plan mode, `forecast --now ...`, or `record --out/--log` pointing outside the repo.
   Two writers fork the hash chains (that is how `logs/archive/spread-improvements/` came about).
-- **Promotion** (only when asked): merge `main` into `polymarket-live` (clean, because logs only grow on main),
-  run the tests and `verify-log`, then fast-forward: `git fetch . polymarket-live:main`.
+- **Promotion** (only when asked): commit any recorded data in the main folder first; merge `main` into
+  `polymarket-live` (clean, because logs only grow on main); run the tests and `verify-log`; then fast-forward
+  from the main folder, where `main` is checked out: `git -C ..\nfl-betting-model-main merge --ff-only
+  polymarket-live` (`git fetch . polymarket-live:main` is refused while a worktree has `main` checked out).
 - **`logs/archive/<branch>/`** holds frozen chains imported from retired branches (see its `SOURCE.md`).
   `store.append` refuses them; `verify-log` checks each; OL1-paper grading reads archived OL1-paper logs.
 - Retired branches are kept as `archive/<branch>` tags.
