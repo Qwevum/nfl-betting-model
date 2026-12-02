@@ -1,10 +1,29 @@
-# NFL betting model
+# NFL betting model: Polymarket US
 
-Prices NFL spreads, moneylines and totals, compares them with sportsbook prices,
-and returns **BET / NO BET with the evidence**: verified facts with their sources
-and timestamps, assumptions, missing information, EV at the actual price, and
-how EV changes if the model is wrong. Every prediction, including passes, is
-logged before kickoff and graded afterwards.
+Forecasts every NFL game and trades the game-winner markets on **Polymarket US**,
+the CFTC-regulated exchange:
+
+* **Paper trading** (`python -m polymarket.run paper`): compares each forecast with
+  the live Polymarket price, after fees, and records every decision, traded or not.
+* **Live trading** (`python -m polymarket.run live --mode live`): real-money,
+  post-only limit orders, run by hand only, behind hard limits, a kill switch and a
+  typed confirmation. See [Live trading](#live-trading-real-money-python--m-polymarketrun-live---mode-live).
+* **In-game price recording** (`python -m polymarket.run record`): each game's
+  Polymarket prices from 30 minutes before kickoff to the end, for later study.
+* **Settlement** (`python -m polymarket.run settle`): paper and live results side
+  by side.
+
+The model has **no demonstrated edge** over the market: its probability is anchored
+to the sportsbook consensus, and every strategy search so far has failed out of
+sample (docs/EXPERIMENTS.md, OL1 and PM-ROI). Treat live trading as a small, capped
+experiment.
+
+The forecasts come from the sportsbook pricing engine this project started as,
+which still works on its own. It prices NFL spreads, moneylines and totals,
+compares them with sportsbook prices, and returns **BET / NO BET with the
+evidence**: verified facts with their sources and timestamps, assumptions, missing
+information, EV at the actual price, and how EV changes if the model is wrong.
+Every prediction, including passes, is logged before kickoff and graded afterwards.
 
 ## Setup
 
@@ -16,7 +35,8 @@ python -m unittest discover tests     # regression tests
 ## Quick start: copy-paste commands (Windows PowerShell)
 
 Run everything from the repo folder (in VS Code: Terminal → New Terminal). None of these
-commands spend Odds API credits, and none place orders.
+commands spend Odds API credits. Only the optional live step at the end places real
+Polymarket orders, and only with `--mode live` and your typed confirmation.
 
 **1. Once, to set up**
 
