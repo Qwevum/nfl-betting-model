@@ -430,6 +430,10 @@ Configurations were **chosen on 2015–2018** (at least 50 bets) and **tested on
 venue, side and price band with no model, with a paired game-level bootstrap 95% CI
 (2,000 resamples).
 
+**Reproduce:** `python tools/pm_roi_preds.py` (a few minutes; writes
+`reports/dev/pm_roi_dev_preds.csv`), then `python tools/pm_roi_search.py` (writes
+`reports/dev/pm_roi/`, gitignored). Both refuse any season after 2021.
+
 ### PM-ROI results
 
 | | 2015–2018 (selection) | 2019–2021 (test) |
