@@ -392,3 +392,74 @@ A CI above 0 shows that the rule beats the closing line on average. It does not 
 that it beats the juice: OL1's development backtest put the expected margin over −110
 at about one point of cover rate. That is why any real stake is limited to −105 or
 better.
+
+## PM-ROI: Polymarket strategy ROI search (exploratory, run 2026-12-02; NOT pre-registered)
+
+**Why.** Requested: find the live Polymarket settings with the highest ROI. This was an
+open search, not a pre-registered test, so its results can support "no change" but
+cannot by themselves justify a change. **Disclosure:** the holdout (2022+) was not read;
+the prediction script asserts no season after 2021.
+
+**Data.** Walk-forward out-of-sample win probabilities from `validate.run` (code at commit
+`d6a9713`, cached nflverse data) for the 1,888 development games of 2015–2021 with a
+consensus moneyline: the final market-anchored probability (`p_model`, what live uses),
+the ratings-only probability (`p_ratings_only`) and the no-vig closing consensus
+(`p_market`). The model's live probability correlates 0.997 with the market.
+
+**Price proxy.** Polymarket has no NFL price history before 2026. The no-vig closing
+consensus stands in for its mid (week 13 of 2026: Polymarket within 1–3 points of the
+consensus, books one tick wide). Venues:
+* **PM taker:** consensus + half a tick (0.00125), on the 0.0025 grid, plus the taker fee
+  `0.0695·p(1−p)`
+* **PM maker (all fill):** consensus − half a tick, no fee, every order assumed to fill. An
+  upper bound: real resting orders fill more often when the price moves against them.
+* **Book close:** the actual closing consensus moneyline, with its vig
+
+A tie pays $0.50; a $1 stake buys `1/cost` contracts.
+
+**Search.** 1,512 configurations:
+* probability source: live (anchored), raw ratings, and logit blends of raw and market
+  with raw weight 0.1, 0.2, 0.3, 0.5, 0.7
+* venue: the three above
+* minimum edge: 0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10
+* side: either team, or away only (live's current restriction)
+* price band: all, underdogs < 0.5, favorites ≥ 0.5, 0.2–0.8
+
+Configurations were **chosen on 2015–2018** (at least 50 bets) and **tested on 2019–2021**.
+"Excess" is the ROI of the model's selected bets minus the ROI of every bet in the same
+venue, side and price band with no model, with a paired game-level bootstrap 95% CI
+(2,000 resamples).
+
+### PM-ROI results
+
+| | 2015–2018 (selection) | 2019–2021 (test) |
+|---|---|---|
+| configurations with ROI > 0 (737 with ≥ 50 bets) | 98% | 26% |
+| top 15 by selection ROI: ROI | +38% to +47% | −20% to +29%; every 95% CI includes 0 |
+| top 15: excess over the no-model pool | about +45%; every CI excludes 0 | mean +1.3%; 10 of 15 above 0; no CI excludes 0 |
+| current live settings (anchored, maker, edge ≥ 0.03, away only), 42 bets | ROI +19.7%, excess +20.1% (CI −22% to +66%) | ROI +16.0%, excess +8.5% (CI −42% to +61%) |
+
+Rank correlation of selection ROI and test ROI across configurations: 0.27.
+
+Market-only baselines, betting at the fair consensus price with no model:
+
+| | away teams' win rate (priced) | every away underdog: ROI |
+|---|---|---|
+| 2015–2018 | 42.7% (42.9%) | −1.0% (698 bets) |
+| 2019–2021 | 48.7% (45.1%) | +11.4% (499 bets) |
+
+**Reading.**
+* All of the top 15 bet away underdogs. In 2015–2018 that pool lost 1% without the model,
+  so the +40% selection ROIs are the search fitting four seasons of noise. In the test
+  seasons the model's selection adds nothing measurable (mean excess +1.3%).
+* 2019–2021 favored away teams by 3.6 points of win rate over their price, including 2020,
+  played largely without crowds. Any away-heavy rule profits there without skill, which
+  is why raw test ROIs look positive.
+* The current live settings show no significant excess: 42 bets, intervals about ±50
+  points wide, and maker fills assumed.
+
+**Decision.** No settings change: no configuration shows an edge that survives the test
+seasons, and choosing the highest historical ROI would bet on noise. No holdout run,
+since nothing passed on development data. A real improvement needs information the
+market does not already price, tested as a new feature group under the protocol at the
+top of this file; a different threshold will not supply it.
