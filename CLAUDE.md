@@ -86,7 +86,9 @@ User inputs (`qb_overrides.csv`, `weather_manual.csv`, `odds_manual.csv`) are ke
 **Evaluation protocols are pre-registered.** docs/EXPERIMENTS.md defines dev seasons 2015–2021 and
 holdout seasons 2022–2026. `experiment --holdout` refuses a second holdout run per group. docs/CHANGES.md
 logs each measured change: problem, files, verification, effect. Follow these rather than ad-hoc
-comparisons on holdout data.
+comparisons on holdout data. Exception: PM-ROI (Polymarket strategy search, `tools/pm_roi_*.py`) uses an
+amended split, selection 2015–2019 / test 2020–2023 / holdout 2024 through 2026 week 12, recorded before
+its re-run. Any split change must be written into docs/EXPERIMENTS.md and committed before running.
 
 **`polymarket/`** works only with Polymarket US: `gateway.polymarket.us` (public) and
 `api.polymarket.us`, through the `polymarket-us` SDK. Never use the international CLOB/Gamma API. It
@@ -109,7 +111,23 @@ Edge and trading rules:
   and settings can only lower them. `KILL` in the repo root stops all new orders.
 - The list of logs for verify-log is `polymarket/integrity.py` (live mode checks the same list).
 
+## Branches and where things run
+
+- **Work happens on `polymarket-live`.** `main` is the stable branch and changes only when the user asks.
+- **Only the main checkout records.** Scheduled tasks (`nfl-collect`, `nfl-record`) and the user's manual
+  recorded runs (`forecast`, `collect`, `polymarket.run paper`, `settle`, `live --mode live`) run in the
+  separate worktree of `main` at `C:\Users\jared\dev\VS Code\nfl-betting-model-main`, and their data is
+  committed there, on `main`. On `polymarket-live`, never append to a log: use `paper --dry-run`,
+  `live` plan mode, `forecast --now ...`, or `record --out/--log` pointing outside the repo.
+  Two writers fork the hash chains (that is how `logs/archive/spread-improvements/` came about).
+- **Promotion** (only when asked): merge `main` into `polymarket-live` (clean, because logs only grow on main),
+  run the tests and `verify-log`, then fast-forward: `git fetch . polymarket-live:main`.
+- **`logs/archive/<branch>/`** holds frozen chains imported from retired branches (see its `SOURCE.md`).
+  `store.append` refuses them; `verify-log` checks each; OL1-paper grading reads archived OL1-paper logs.
+- Retired branches are kept as `archive/<branch>` tags.
+
 ## Conventions
 
 - Commit messages must not name AI models.
-- Never commit to `main` directly. Work on a branch and don't merge without being asked.
+- Never commit to `main` directly, except recorded data in the main checkout. Don't merge or push without
+  being asked.
