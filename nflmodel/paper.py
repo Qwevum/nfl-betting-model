@@ -17,6 +17,7 @@ import pandas as pd
 
 from . import closing, store
 from .odds import decimal, implied_probability
+from .timeutil import now_utc
 
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "logs" / "paper_forecasts.jsonl"
@@ -103,12 +104,23 @@ def frame(path: Path | None = None) -> pd.DataFrame:
     return pd.DataFrame(rows) if rows else pd.DataFrame()
 
 
-def graded(fc: pd.DataFrame, refs: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
-    """Earliest record per game, with CLV against the last pre-kickoff reference and the result."""
+def graded(fc: pd.DataFrame, refs: pd.DataFrame, games: pd.DataFrame,
+           now: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Earliest record per game, with CLV against the last pre-kickoff reference and the result.
+
+    CLV is graded only once the game has kicked off (`now`, default the current time): before
+    that, the latest snapshot is not the last pre-kickoff reference, and can even be the
+    forecast's own snapshot (CLV exactly 0), which would wrongly count toward the formal looks."""
     if fc.empty:
         return fc
     first = fc.sort_values("recorded_utc").groupby("game_id").head(1).reset_index(drop=True)
     c = closing.clv(first, refs)
+    now = now if now is not None else now_utc()
+    pending = pd.to_datetime(c["kickoff_utc"], utc=True) > now
+    close_cols = [k for k in c.columns if k.startswith("close_")] + ["clv_points", "clv_prob"]
+    c.loc[pending, close_cols] = np.nan
+    if "clv_method" in c:
+        c.loc[pending, "clv_method"] = "not graded: game not started"
     res = games.set_index("game_id")[["home_score", "away_score"]]
     out = []
     for r in c.itertuples(index=False):

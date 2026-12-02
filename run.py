@@ -1164,7 +1164,7 @@ def cmd_grade(args):
     if pf.empty:
         print("   no OL1-paper forecasts recorded yet")
     else:
-        pg = paper.graded(pf, refs, games)
+        pg = paper.graded(pf, refs, games, now=now)
         g["ol1_paper"] = pg
         s = paper.summary(pg)
         print(f"   {s['recorded_games']} game(s) with a forecast; {s['graded_with_clv']} graded on CLV")

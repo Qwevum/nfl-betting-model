@@ -86,6 +86,10 @@ class Grading(unittest.TestCase):
         self.assertEqual(g.iloc[0]["clv_points"], 1.0)     # -3 vs close -4
         self.assertEqual(g.iloc[0]["result"], "W")         # won by 4, laid 3
         self.assertAlmostEqual(g.iloc[0]["profit"], 100 / 110)
+        # before kickoff nothing is graded: the latest snapshot is not yet the closing reference
+        early = paper.graded(fc, refs, games.iloc[0:0], now=KICK_EARLY - pd.Timedelta(hours=1))
+        self.assertTrue(early["clv_prob"].isna().all())
+        self.assertEqual(paper.summary(early)["graded_with_clv"], 0)
 
     def test_store_path_resolved_at_call_time(self):
         """Redirecting paper.STORE (as tests and smoke runs do) must never write the real log."""
