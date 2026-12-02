@@ -432,7 +432,9 @@ venue, side and price band with no model, with a paired game-level bootstrap 95%
 
 **Reproduce:** `python tools/pm_roi_preds.py` (a few minutes; writes
 `reports/dev/pm_roi_dev_preds.csv`), then `python tools/pm_roi_search.py` (writes
-`reports/dev/pm_roi/`, gitignored). Both refuse any season after 2021.
+`reports/dev/pm_roi/`, gitignored). Since the amendment below, the defaults are the
+new split and both refuse any season from 2024; this first run is
+`python tools/pm_roi_search.py --train 2015-2018 --test 2019-2021`.
 
 ### PM-ROI results
 
@@ -490,3 +492,34 @@ above 0, on at least 50 test bets. At most the three such configurations with th
 highest selection-period ROI are evaluated, once each. If none qualifies, there is no
 holdout evaluation. A holdout result counts as confirmation only if its excess CI is
 entirely above 0. Bet counts and raw ROI are reported, but are not criteria.
+
+### PM-ROI re-run on the amended split (2026-12-02)
+
+Same search, code and price proxy as the first run; 2,457 games with a consensus
+moneyline, 2015–2023. Selection 2015–2019, test 2020–2023. Holdout not read.
+
+| | 2015–2019 (selection) | 2020–2023 (test) |
+|---|---|---|
+| configurations with ROI > 0 (780 with ≥ 50 bets) | 92% | 4% |
+| top 15 by selection ROI: ROI | +33% to +43% | −15% to +9% |
+| top 15: excess over the no-model pool | +30% to +41%; 12 of 15 CIs exclude 0 | mean +0.6%; 6 of 15 above 0; no CI excludes 0 |
+| current live settings | 36 bets: ROI +17.1%, excess +15.3% (CI −20% to +54%) | 10 bets: ROI −10.2%, excess −11.0% (CI −71% to +51%) |
+
+Rank correlation of selection ROI and test ROI across configurations: 0.10 (first run: 0.27).
+
+Market-only baselines at the fair consensus price, no model:
+
+| | away teams' win rate (priced) | every away underdog: ROI |
+|---|---|---|
+| 2015–2019 | 43.7% (43.2%) | +2.5% (864 bets) |
+| 2020–2023 | 46.2% (45.0%) | −0.2% (688 bets) |
+
+**Reading.** The longer test period removes the away-team tailwind that flattered the
+first run's test seasons, and the result is clearer: selection-period ROIs of +33% to
++43% become −15% to +9% out of sample, only 4% of configurations stay profitable, and
+selection rank barely predicts test rank. Every top configuration again bets away
+underdogs, the pattern the search fits in whichever seasons it is shown.
+
+**Holdout rule.** No configuration has a test excess CI entirely above 0, so none
+qualifies: **no holdout evaluation**, and 2024 through 2026 week 12 stay unread for
+PM-ROI. No settings change.

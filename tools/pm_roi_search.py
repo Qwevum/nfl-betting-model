@@ -1,10 +1,11 @@
-"""PM-ROI step 2: search Polymarket strategy settings for ROI, chosen on 2015-2018, tested on 2019-2021.
+"""PM-ROI step 2: search Polymarket strategy settings for ROI, chosen on 2015-2019, tested on 2020-2023.
 
     python tools/pm_roi_preds.py                 # step 1 (writes reports/dev/pm_roi_dev_preds.csv)
     python tools/pm_roi_search.py [--preds CSV] [--out DIR]
 
 Exploratory, not pre-registered: see docs/EXPERIMENTS.md, "PM-ROI", for the method, the results
-and why they do not justify a settings change. Refuses input with any season after 2021.
+and the split amendment of 2026-12-02. Refuses input with any holdout season (2024 on).
+The first run's split is `--train 2015-2018 --test 2019-2021`.
 
 Price proxy (Polymarket has no NFL price history before 2026): the no-vig closing consensus.
   PM taker            consensus + half a tick, on the 0.0025 grid, plus fee 0.0695 p(1-p)
@@ -27,7 +28,8 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
-TRAIN, TEST, DEV = range(2015, 2019), range(2019, 2022), range(2015, 2022)
+HOLDOUT_FIRST = 2024          # PM-ROI holdout: 2024, 2025, 2026 through week 12
+TRAIN, TEST = range(2015, 2020), range(2020, 2024)
 TICK, FEE = 0.0025, 0.0695
 EDGES = (0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10)
 SIDES = ("either", "away only")
@@ -53,8 +55,8 @@ def profit_per_dollar(american):
 
 class Search:
     def __init__(self, games: pd.DataFrame):
-        if games["season"].max() > max(DEV):
-            raise SystemExit("input contains a holdout season (> 2021); refusing to run")
+        if games["season"].max() >= HOLDOUT_FIRST:
+            raise SystemExit(f"input contains a holdout season (>= {HOLDOUT_FIRST}); refusing to run")
         g = games.dropna(subset=["p_model", "p_ratings_only", "p_market", "home_moneyline", "away_moneyline",
                                  "result"])
         self.g = g[(g["p_market"] > 0.01) & (g["p_market"] < 0.99)].reset_index(drop=True)
@@ -110,7 +112,7 @@ class Search:
         for cfg in itertools.product(self.probs, self.venues, EDGES, SIDES, BANDS):
             sel, roi, e = self.bets(*cfg)
             rec = dict(zip(KEYS, cfg))
-            for nm, seasons in (("train", TRAIN), ("test", TEST), ("dev", DEV)):
+            for nm, seasons in (("train", TRAIN), ("test", TEST), ("dev", range(TRAIN.start, TEST.stop))):
                 m = sel & self.in_period(seasons)
                 rec[f"{nm}_bets"] = int(m.sum())
                 rec[f"{nm}_roi"] = float(roi[m].mean()) if m.any() else np.nan
@@ -139,11 +141,17 @@ class Search:
 
 
 def main(argv=None):
+    global TRAIN, TEST
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--preds", default=str(ROOT / "reports" / "dev" / "pm_roi_dev_preds.csv"))
     ap.add_argument("--out", default=str(ROOT / "reports" / "dev" / "pm_roi"))
     ap.add_argument("--min-bets", type=int, default=50, help="minimum selection-period bets to be eligible")
+    ap.add_argument("--train", default=f"{TRAIN.start}-{TRAIN.stop - 1}", help="selection seasons, e.g. 2015-2019")
+    ap.add_argument("--test", default=f"{TEST.start}-{TEST.stop - 1}", help="test seasons, e.g. 2020-2023")
     args = ap.parse_args(argv)
+    TRAIN, TEST = (range(int(a), int(b) + 1) for a, b in (x.split("-") for x in (args.train, args.test)))
+    if TEST.stop > HOLDOUT_FIRST or TRAIN.stop > TEST.start:
+        raise SystemExit("test must end before the holdout, and selection must precede test")
     s = Search(pd.read_csv(args.preds))
     res = s.table()
     eligible = res[res["train_bets"] >= args.min_bets]
@@ -179,7 +187,8 @@ def main(argv=None):
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     pd.set_option("display.width", 250)
     print(json.dumps(summary, indent=2))
-    print("\nTop 15 by 2015-2018 ROI, with 2019-2021 ROI and excess over the no-model pool:")
+    print(f"\nTop 15 by {TRAIN.start}-{TRAIN.stop - 1} ROI, with {TEST.start}-{TEST.stop - 1} ROI and excess "
+          "over the no-model pool:")
     print(ex.drop(columns="live_settings").round(3).to_string(index=False))
     print(f"\nWrote {out}")
 
