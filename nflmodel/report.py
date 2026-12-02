@@ -46,7 +46,7 @@ def game_section(g, ctx: GameContext, rows: pd.DataFrame, coefs: dict, model, se
     if fc is not None:
         out += ["**Forecast** (see GAME FORECASTS for what the intervals mean)", "", "- " + forecast_line(fc), ""]
     out += ["**Verified facts** (read from dated sources)", ""] + [f"- {f}" for f in ctx.facts]
-    out += ["", "**Model estimate** (reproducible calculation, see README)", ""]
+    out += ["", "**Model estimate** (reproducible calculation, see docs/SPORTSBOOK_MODEL.md)", ""]
     out.append(f"- Market spread {_line(g.home_team, g.away_team, g.spread_line)}, total "
                f"{'n/a' if pd.isna(g.total_line) else f'{g.total_line:g}'} (consensus)")
     out.append(f"- Model's own line {_line(g.home_team, g.away_team, g.model_margin)}; fair line after "

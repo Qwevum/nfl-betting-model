@@ -15,7 +15,7 @@ python3 run.py verify-log                    # check every hash-chained log
 There is no linter or build step. Python 3.11+ is required (`tomllib`); `nflmodel/__init__.py` enforces it.
 Tests put the repo root on `sys.path` themselves and use mocked or fixture data only (`tests/fixtures/`).
 
-Main CLI: `run.py` (see its docstring and README "Weekly workflow"). Things to know:
+Main CLI: `run.py` (see its docstring and the README command list). Things to know:
 - `python run.py forecast --week N` is free (nflverse data only). `predict` and `collect` spend
   The Odds API credits (key in `ODDS_API_KEY` or `.env`; never print it, see `nflmodel/apikey.py`).
   Don't run them unless asked.
@@ -41,8 +41,8 @@ key-number outcome distributions. The probability used for decisions is **market
 `sigmoid(logit(market reference) + c·edge)`. The reference comes from `market.py` (multi-book, built
 without the priced book) or falls back to the untimed nflverse consensus. `c` is fit out-of-sample;
 it is about 0 for spreads and totals. `decide.py` applies the BET / BET IF CONFIRMED /
-BET IF PRICE AVAILABLE / NO BET rules. README "How the probability is calculated" and
-"Bet / no-bet rules" are the authoritative descriptions.
+BET IF PRICE AVAILABLE / NO BET rules. docs/SPORTSBOOK_MODEL.md "How the probability is calculated" and
+"Bet / no-bet rules" are the authoritative descriptions. Polymarket detail: docs/POLYMARKET.md.
 
 **Forecasts are separate from betting.** `forecast.py` produces one predictive distribution per game
 (`p_home`, `p_away`, `p_tie`, margin/total intervals). Bootstrap uncertainty comes from
