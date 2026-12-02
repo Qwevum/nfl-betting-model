@@ -467,3 +467,26 @@ seasons, and choosing the highest historical ROI would bet on noise. No holdout 
 since nothing passed on development data. A real improvement needs information the
 market does not already price, tested as a new feature group under the protocol at the
 top of this file; a different threshold will not supply it.
+
+### PM-ROI amendment: new split (written 2026-12-02, before the re-run)
+
+**Change, requested by the project owner.** For PM-ROI only, the periods become:
+* **selection:** 2015–2019 (5 seasons), where configurations are ranked
+* **test:** 2020–2023 (4 seasons), where the selection is checked
+* **holdout:** 2024, 2025 and 2026 through week 12. Not read by the re-run;
+  `tools/pm_roi_preds.py` and `tools/pm_roi_search.py` refuse any season from 2024.
+
+The other experiments in this file keep their 2022–2026 holdout.
+
+**Disclosure.** 2022–2023 move from holdout to test. These seasons, and 2024–2026,
+were already scored once for forecast accuracy (`reports/forecast_validation_holdout.md`:
+model vs market log loss and intervals); no strategy ROI was computed on them. The
+first PM-ROI run (above) chose on 2015–2018 and found no configuration that survived
+2019–2021, and that result is known while writing this amendment.
+
+**Holdout rule (fixed now).** A configuration is evaluated on the holdout only if, in
+the test period, its excess over the no-model pool is above 0 with a 95% CI entirely
+above 0, on at least 50 test bets. At most the three such configurations with the
+highest selection-period ROI are evaluated, once each. If none qualifies, there is no
+holdout evaluation. A holdout result counts as confirmation only if its excess CI is
+entirely above 0. Bet counts and raw ROI are reported, but are not criteria.
