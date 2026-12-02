@@ -16,7 +16,7 @@ def log_paths() -> list[Path]:
     from nflmodel import experiment, paper
     from . import live, paper as pm_paper, record
     return [store.FORECASTS, store.GAME_FORECASTS, store.LEDGER, store.COLLECTIONS, experiment.LOG,
-            store.WEATHER_ARCHIVE, paper.STORE, pm_paper.STORE, record.STORE, live.STORE]
+            store.WEATHER_ARCHIVE, paper.STORE, pm_paper.STORE, record.STORE, live.STORE] + store.archived_logs()
 
 
 def verify_all() -> tuple[bool, list[str]]:

@@ -31,7 +31,14 @@ LEDGER = ROOT / "logs" / "ledger.jsonl"
 COLLECTIONS = ROOT / "logs" / "collections.jsonl"
 WEATHER_ARCHIVE = ROOT / "logs" / "weather_forecasts.jsonl"
 SNAPSHOTS = ROOT / "snapshots"
+# Frozen chains imported from other branches (logs/archive/<branch>/*.jsonl): verified, never appended.
+ARCHIVE = ROOT / "logs" / "archive"
 GENESIS = "0" * 64
+
+
+def archived_logs(name: str | None = None) -> list[Path]:
+    """Every archived chain, or only those with this file name (e.g. 'paper_forecasts.jsonl')."""
+    return sorted(ARCHIVE.glob(f"*/{name or '*.jsonl'}")) if ARCHIVE.exists() else []
 
 
 class StoreError(RuntimeError):
@@ -76,6 +83,8 @@ def verify(path: Path) -> tuple[bool, str]:
 
 
 def append(path: Path, kind: str, rows: list[dict], recorded_utc: str | None = None) -> list[dict]:
+    if Path(path).resolve().is_relative_to(ARCHIVE.resolve()):
+        raise StoreError(f"{path} is an archived chain (logs/archive/): frozen, never appended")
     ok, msg = verify(path)
     if not ok:
         raise StoreError(f"{path.name} failed verification ({msg}); refusing to append")

@@ -553,7 +553,7 @@ class Secrets(Base):
 
     def test_no_key_like_string_in_any_repo_log(self):
         secrets = self._env_secrets()
-        files = sorted((REPO / "logs").glob("*.jsonl"))
+        files = sorted((REPO / "logs").rglob("*.jsonl"))        # includes logs/archive/
         self.assertTrue(files)
         for f in files:
             text = f.read_text(encoding="utf-8", errors="replace")

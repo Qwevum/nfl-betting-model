@@ -20,6 +20,7 @@ from .odds import decimal, implied_probability
 
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "logs" / "paper_forecasts.jsonl"
+_DEFAULT_STORE = STORE
 KIND = "OL1-paper"
 GAP = 4.0
 LOOKS = (50, 100)
@@ -85,10 +86,21 @@ def record(cands: pd.DataFrame, run: dict, path: Path | None = None) -> list[dic
 
 
 def frame(path: Path | None = None) -> pd.DataFrame:
-    recs = [r for r in store.read(path or STORE) if r.get("kind") == KIND]
-    if not recs:
-        return pd.DataFrame()
-    return pd.DataFrame([{**r["data"], "recorded_utc": r["recorded_utc"], "hash": r["hash"]} for r in recs])
+    """OL1-paper records. Default: the canonical log plus every archived OL1-paper chain
+    (logs/archive/<branch>/paper_forecasts.jsonl), each row tagged with its `source` file.
+    A redirected STORE (tests, smoke runs) is read alone."""
+    if path is not None:
+        paths = [path]
+    elif STORE == _DEFAULT_STORE:
+        paths = [STORE] + store.archived_logs(STORE.name)
+    else:
+        paths = [STORE]
+    rows = []
+    for p in paths:
+        src = (p.relative_to(ROOT) if p.is_relative_to(ROOT) else p).as_posix()
+        rows += [{**r["data"], "recorded_utc": r["recorded_utc"], "hash": r["hash"], "source": src}
+                 for r in store.read(p) if r.get("kind") == KIND]
+    return pd.DataFrame(rows) if rows else pd.DataFrame()
 
 
 def graded(fc: pd.DataFrame, refs: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
