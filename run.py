@@ -456,7 +456,8 @@ def cmd_forecast(args):
         sid, d = store.save_snapshot(run_id, files={"sources.json": ROOT / "data" / "sources.json",
                                                     "qb_overrides.csv": ROOT / "qb_overrides.csv"},
                                      frames={"schedule_rows.csv": day, "game_forecasts.csv": fc},
-                                     meta={"model_version": version, "settings": vars(settings), **timeline})
+                                     meta={"model_version": version, "settings": vars(settings), **timeline,
+                                           "margin_dist": forecast.dist_record(model.margin_dist)})
         g = store.record_game_forecasts(fc.assign(kickoff_utc=fc["kickoff_utc"].map(fmt)), {
             "run_id": run_id, "command": "forecast", "model_version": version, "snapshot_id": sid,
             "market_input": "nflverse consensus (untimed)",

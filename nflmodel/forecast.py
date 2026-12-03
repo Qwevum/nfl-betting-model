@@ -73,6 +73,11 @@ def invert(dist, line: np.ndarray, p: np.ndarray, lo: float, hi: float) -> np.nd
     return (a + b) / 2
 
 
+def dist_record(dist) -> dict:
+    """The margin distribution as JSON (snapshot meta), enough to rebuild its pmf exactly."""
+    return {"sd": float(dist.sd), "support": [int(x) for x in dist.support], "w": [float(x) for x in dist.w]}
+
+
 # ---------------------------------------------------------------- anchors (same rules as AnchoredPricer)
 
 def _anchors(model: FittedModel, pred: pd.DataFrame, refs_by_game: dict | None) -> dict:
@@ -256,6 +261,8 @@ def forecast_slate(model: FittedModel, day: pd.DataFrame, refs_all: dict | None,
         "margin_median": _median(pt.pmf_margin, MARGINS),
         "total_mean": np.where(np.isfinite(pt.mu_total), np.nansum(pt.pmf_total * TOTALS, axis=1), np.nan),
         "total_median": _median(pt.pmf_total, TOTALS),
+        # the ratings-only margin (home minus away), whatever the forecast's basis: PM-MOVE's own line
+        "own_line": pred["model_margin"].to_numpy(float),
         "replicates": len(reps), "level": level})
     home_fav = df["p_home"] >= df["p_away"]
     df["winner"] = np.where(pt.has_margin, np.where(home_fav, df["home_team"], df["away_team"]), None)

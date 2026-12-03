@@ -149,7 +149,9 @@ GAME_FORECAST_FIELDS = [
     "margin_source", "total_basis", "total_source", "winner", "p_winner", "p_home", "p_away", "p_tie",
     "p_home_lo", "p_home_hi", "p_home_sd_logit", "p_away_lo", "p_away_hi", "p_away_sd_logit",
     "margin_mean", "margin_median", "total_mean", "total_median", "margin_pi_kind", "total_pi_kind",
-    "level", "replicates", "unc_status"]
+    "level", "replicates", "unc_status",
+    # Added 2026-12 (PM-MOVE): the ratings-only margin. Older records do not have it.
+    "own_line"]
 
 TIER = {"BET": "executable", "BET IF CONFIRMED": "conditional",
         "BET IF PRICE AVAILABLE": "conditional", "NO BET": "pass"}
