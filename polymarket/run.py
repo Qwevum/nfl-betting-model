@@ -17,8 +17,11 @@
       orders and sends nothing. Gates, limits and the ledger: polymarket/live.py.
   python -m polymarket.run live-cancel | live-reset
       Cancel every resting live order | clear a loss-limit lockout after review.
+  python -m polymarket.run move-scan [--week N] [--dry-run] | move-exit [--dry-run] | move-settle
+      PM-MOVE paper strategy (polymarket/move.py; protocol in docs/EXPERIMENTS.md): enter games
+      84-168 h before kickoff when |own line - Polymarket line| >= 4, close before kickoff, report.
 
-Paper, record and plan mode call only public endpoints (no API keys needed).
+Paper, record, PM-MOVE and plan mode call only public endpoints (no API keys needed).
 """
 from __future__ import annotations
 
@@ -609,9 +612,24 @@ def main(argv=None):
                     help="plan (default): show the orders, send nothing; live: place them after every gate")
     sub.add_parser("live-cancel", help="cancel every resting live order placed from this ledger")
     sub.add_parser("live-reset", help="clear an active loss-limit lockout (typed confirmation)")
+    from . import move
+    ms = sub.add_parser("move-scan", help="PM-MOVE paper: log signals, entries and price observations")
+    ms.add_argument("--week", type=int, help="only this NFL week's games (default: every game in the window)")
+    ms.add_argument("--dry-run", action="store_true", help="print the signal table, record nothing")
+    ms.add_argument("--all", action="store_true",
+                    help="dry runs only: evaluate every upcoming game of --week, also outside the entry window")
+    ms.add_argument("--forecast-dir", help="dry runs only: forecasts from this folder (game_forecasts.csv with "
+                                           "own_line, meta.json with margin_dist) instead of the recorded runs")
+    mx = sub.add_parser("move-exit", help="PM-MOVE paper: close positions that are due")
+    mx.add_argument("--dry-run", action="store_true", help="show what is due, record nothing, never wait")
+    mx.add_argument("--wait-minutes", type=float, default=move.EXIT_WAIT_MINUTES,
+                    help="wait for exits due within this many minutes (default %(default)g)")
+    mx.add_argument("--game", help="dry runs only: preview the exit of this game now, both sides, no position")
+    sub.add_parser("move-settle", help="PM-MOVE paper: metrics, fill rate, baseline, pre-registered looks")
     args = ap.parse_args(argv)
     {"paper": cmd_paper, "settle": cmd_settle, "record": cmd_record, "ticks": cmd_ticks,
-     "live": cmd_live, "live-cancel": cmd_live_cancel, "live-reset": cmd_live_reset}[args.cmd](args)
+     "live": cmd_live, "live-cancel": cmd_live_cancel, "live-reset": cmd_live_reset,
+     "move-scan": move.cmd_scan, "move-exit": move.cmd_exit, "move-settle": move.cmd_settle}[args.cmd](args)
 
 
 if __name__ == "__main__":
