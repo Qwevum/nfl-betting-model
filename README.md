@@ -17,6 +17,7 @@ experiment.
 **Scheduled tasks** (Windows Task Scheduler, running in the checkout of `main`; see CLAUDE.md):
 * `nfl-collect` every 6 h: sportsbook odds and injury snapshots (`tools/collect_task.cmd`; spends Odds API credits)
 * `nfl-record` daily at 08:00: in-game Polymarket prices (`tools/record_task.cmd`; free, read-only)
+* `nfl-move` every 2 h at :30: the PM-MOVE paper strategy (`tools/move_task.cmd`; free, paper only)
 
 **Where results are:**
 * `reports/<season>_week<NN>_forecast.md`: each week's game forecasts
@@ -134,6 +135,9 @@ python -m polymarket.run live         # live order plan (sends nothing); --mode 
 python -m polymarket.run live-cancel  # cancel all resting live orders; live-reset clears a loss-limit lockout
 python -m polymarket.run record       # record in-game Polymarket prices for games in the next 24 h (read-only)
 python -m polymarket.run ticks        # list recorded in-game price files, check their hashes
+python -m polymarket.run move-scan    # PM-MOVE paper: enter early toward the model (--dry-run: table only)
+python -m polymarket.run move-exit    # PM-MOVE paper: close positions 30 min before kickoff
+python -m polymarket.run move-settle  # PM-MOVE paper: P&L per variant, CI, fill rate, baseline
 python run.py validate                # out-of-sample validation (about 6 minutes)
 python run.py compare-models          # legacy vs model vs market-only probabilities, dev seasons
 python run.py validate-forecasts      # out-of-sample check of forecasts and their intervals (dev seasons)

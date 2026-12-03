@@ -173,6 +173,36 @@ everything kicking off in the next 24 h, and exits; output goes to
 recorders from running at once, and `-StartWhenAvailable` runs a missed start as
 soon as the PC is back on. The computer must stay awake through the games.
 
+### PM-MOVE paper strategy (`move-scan`, `move-exit`, `move-settle`)
+
+**Paper only.** It reads public prices and never places, previews or cancels an order.
+Protocol, pre-registered: [EXPERIMENTS.md, PM-MOVE](EXPERIMENTS.md#pm-move-early-polymarket-line-toward-the-model-closed-before-kickoff-protocol-written-2026-12-03-before-any-pm-move-run).
+84–168 h before kickoff, compare the model's ratings-only own line with the line implied by
+the Polymarket mid. If they differ by at least 4 points, take the model's side (1 contract),
+then sell at the best bid 30 min before kickoff. Two entries are scored side by side: a
+maker bid at the best bid, filled only if the price later trades through it, and a taker
+buy at the ask plus fee. A random-side baseline takes the same games.
+
+```powershell
+python -m polymarket.run move-scan --dry-run     # signal table for games in the window; records nothing
+python -m polymarket.run move-scan               # records observations, entries and maker fills
+python -m polymarket.run move-exit               # closes positions due now (waits up to 110 min for the next ones)
+python -m polymarket.run move-settle             # mean P&L per variant, 95% CI, fill rate, baseline, decision
+```
+
+* **Needs a forecast run with `own_line`.** Forecast runs record it from 2026-12-03 on.
+  Run `python run.py forecast --week N` (main checkout) for each week before its games
+  enter the window. A game whose latest `forecast` run lacks it is listed as "not
+  evaluated", never guessed.
+* **Dry-run-only options:**
+  * `move-scan --week N --all` evaluates every upcoming game of the week, also outside the window.
+  * `--forecast-dir DIR` reads a scratch forecast folder.
+  * `move-exit --game ID` previews an exit now, for both sides, with no position.
+* **Scheduled** as `nfl-move` (`tools/move_task.cmd`), every 2 hours at :30 past, from the
+  main checkout. Output goes to `logs/move_task.log` (gitignored).
+* **Pacing:** one `/events` request per NFL week, and at most one `/bbo` request every 3.5 s.
+* **Log:** `logs/polymarket_move.jsonl` (hash-chained; `verify-log` checks it).
+
 ### Live trading (real money: `python -m polymarket.run live --mode live`)
 
 **Real orders with real money.** Run by hand only; nothing schedules it. The
