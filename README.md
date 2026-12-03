@@ -135,6 +135,7 @@ python -m polymarket.run live         # live order plan (sends nothing); --mode 
 python -m polymarket.run live-cancel  # cancel all resting live orders; live-reset clears a loss-limit lockout
 python -m polymarket.run record       # record in-game Polymarket prices for games in the next 24 h (read-only)
 python -m polymarket.run ticks        # list recorded in-game price files, check their hashes
+python -m polymarket.run move-forecast  # PM-MOVE: record forecasts for weeks entering the window (--dry-run)
 python -m polymarket.run move-scan    # PM-MOVE paper: enter early toward the model (--dry-run: table only)
 python -m polymarket.run move-exit    # PM-MOVE paper: close positions 30 min before kickoff
 python -m polymarket.run move-settle  # PM-MOVE paper: P&L per variant, CI, fill rate, baseline

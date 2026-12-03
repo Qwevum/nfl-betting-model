@@ -72,6 +72,17 @@ and the consensus column can't be checked. Those games are always PASS.
 * API taker fee: `0.0695 x contracts x p x (1 - p)`, rounded to the cent with
   banker's rounding. Makers pay no fee. The 70% API taker rebate (through
   2026-12-31, paid weekly) is ignored in the edge math.
+* **Fee coefficient not confirmed.** Every NFL game market lists `feeCoefficient: 0.11`
+  in `/events`. docs.polymarket.us/fees gives 0.0695 as the flat API taker coefficient,
+  and 0.11 as the app's tier-1 taker coefficient.
+  * The difference is about 1 cent per contract per taker trade at p = 0.5.
+  * `paper`, `live` (plan and live) and `move-scan` print a `FEE UNCONFIRMED` line
+    whenever the listed value differs from `taker_fee_coefficient`.
+  * Paper and live runs record the listed values. Live intents and preview mismatches
+    record every fee field of the order preview (`preview_fees`), so the first real
+    order shows what is charged.
+  * Live edges assume a 0 maker fee, and each preview must confirm that, or the order is
+    aborted.
 * Team codes match the repo's except the Rams (`lar` becomes `LA`). A game is
   used only if away, home and kickoff (within 90 min) all match. Everything else
   is listed under "Not matched / not used" and logged as `unmatched`.
@@ -173,7 +184,7 @@ everything kicking off in the next 24 h, and exits; output goes to
 recorders from running at once, and `-StartWhenAvailable` runs a missed start as
 soon as the PC is back on. The computer must stay awake through the games.
 
-### PM-MOVE paper strategy (`move-scan`, `move-exit`, `move-settle`)
+### PM-MOVE paper strategy (`move-forecast`, `move-scan`, `move-exit`, `move-settle`)
 
 **Paper only.** It reads public prices and never places, previews or cancels an order.
 Protocol, pre-registered: [EXPERIMENTS.md, PM-MOVE](EXPERIMENTS.md#pm-move-early-polymarket-line-toward-the-model-closed-before-kickoff-protocol-written-2026-12-03-before-any-pm-move-run).
@@ -184,6 +195,7 @@ maker bid at the best bid, filled only if the price later trades through it, and
 buy at the ask plus fee. A random-side baseline takes the same games.
 
 ```powershell
+python -m polymarket.run move-forecast --dry-run # which weeks need a forecast with own_line; runs nothing
 python -m polymarket.run move-scan --dry-run     # signal table for games in the window; records nothing
 python -m polymarket.run move-scan               # records observations, entries and maker fills
 python -m polymarket.run move-exit               # closes positions due now (waits up to 110 min for the next ones)
@@ -191,15 +203,25 @@ python -m polymarket.run move-settle             # mean P&L per variant, 95% CI,
 ```
 
 * **Needs a forecast run with `own_line`.** Forecast runs record it from 2026-12-03 on.
-  Run `python run.py forecast --week N` (main checkout) for each week before its games
-  enter the window. A game whose latest `forecast` run lacks it is listed as "not
-  evaluated", never guessed.
+  The scheduled task runs `move-forecast` first. That records
+  `python run.py forecast --season S --week W` for any week with a game whose window is
+  open or opens within 24 h and that lacks a usable recorded forecast.
+  * It is free (nflverse only) and runs only from committed code.
+  * It defers while an exit is due within 30 min.
+  * Each check that finds such a game is recorded as a `prep` record.
+
+  A game still lacking a forecast at scan time is listed as "not evaluated", never
+  guessed.
+* **Fees:** P&L is recorded and reported under the protocol's 0.0695 and under the
+  market's listed `feeCoefficient` (0.11) until an order preview confirms which applies.
+  See the fee note above and the PM-MOVE amendment in EXPERIMENTS.md.
 * **Dry-run-only options:**
   * `move-scan --week N --all` evaluates every upcoming game of the week, also outside the window.
   * `--forecast-dir DIR` reads a scratch forecast folder.
   * `move-exit --game ID` previews an exit now, for both sides, with no position.
 * **Scheduled** as `nfl-move` (`tools/move_task.cmd`), every 2 hours at :30 past, from the
-  main checkout. Output goes to `logs/move_task.log` (gitignored).
+  main checkout: `move-forecast`, `move-scan`, then `move-exit --started <task start>` (its
+  wait ends 110 min after the task started). Output goes to `logs/move_task.log` (gitignored).
 * **Pacing:** one `/events` request per NFL week, and at most one `/bbo` request every 3.5 s.
 * **Log:** `logs/polymarket_move.jsonl` (hash-chained; `verify-log` checks it).
 

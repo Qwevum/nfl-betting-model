@@ -31,9 +31,12 @@ after every gate (polymarket/live.py). Never run `--mode live`, `live-cancel` or
 runs live mode by hand, and it is never scheduled. In-game price recorder (read-only): `python -m polymarket.run record
 [--week N] [--game ID] [--start-now --max-minutes M --out DIR --log FILE]` and `ticks`. For trial
 runs pass `--out`/`--log` pointing outside the repo so nothing lands in the real log.
-PM-MOVE paper strategy (polymarket/move.py; never orders): `python -m polymarket.run move-scan [--week N]
-[--dry-run] | move-exit [--dry-run] | move-settle`, scheduled as `nfl-move` (tools/move_task.cmd). It needs a
-`forecast` run that recorded `own_line` (code from 2026-12-03 on). Dry runs only: `--all`, `--forecast-dir`, `move-exit --game`.
+PM-MOVE paper strategy (polymarket/move.py; never orders): `python -m polymarket.run move-forecast [--dry-run] |
+move-scan [--week N] [--dry-run] | move-exit [--dry-run] | move-settle`, scheduled as `nfl-move` (tools/move_task.cmd).
+It needs a `forecast` run that recorded `own_line` (code from 2026-12-03 on). `move-forecast` (run first by the task)
+records `run.py forecast` for weeks missing one, from committed code only. Don't run it without `--dry-run` on
+`polymarket-live`. Dry runs only: `--all`, `--forecast-dir`, `move-exit --game`. Fees: markets list
+`feeCoefficient` 0.11 vs the 0.0695 used for edges; it is unconfirmed, so it is recorded and reported, not assumed.
 
 ## Architecture
 
@@ -73,7 +76,8 @@ Logs:
   reconciliations, errors, lockouts, settlements
 - `polymarket_ticks.jsonl`: one record per finished in-game tick file (`ticks/<run_id>/<game_id>.jsonl.gz`)
   with its SHA-256; `verify-log` also re-hashes the files
-- `polymarket_move.jsonl`: the PM-MOVE paper strategy: runs, price observations, entries, maker fills, exits
+- `polymarket_move.jsonl`: the PM-MOVE paper strategy: runs, price observations, entries, maker fills, exits,
+  forecast-prep checks
 
 Polymarket rate limits (measured 2026-12-01, one IP, no keys): `/book` returns 429 above about
 20 requests a minute; `/events` handled 2 a second. Pace any new polling code accordingly.
