@@ -618,3 +618,37 @@ Nothing changes live settings either way.
 :30 past the hour, from the main checkout. `move-exit` waits (up to 110 min) for exits
 due before the next run. Requests are paced for the measured limits: one `/events`
 request per NFL week and at most one `/bbo` request every 3.5 s.
+
+**Amendment 1 (2026-12-03, written and committed before any PM-MOVE record).**
+* **Fee coefficient.** Every Polymarket NFL game market lists `feeCoefficient: 0.11` in
+  the `/events` payload. docs.polymarket.us/fees gives 0.0695 as the flat API taker
+  coefficient and 0.11 as the app's tier-1 taker coefficient. Which one applies to our
+  fills is not confirmed until a real order preview or fill shows the fee charged.
+  Until then:
+  * every observation records the market's listed coefficient (`listed_fee_coefficient`;
+    move-exit reads `/events` for it before its `/bbo` read);
+  * entries and exits record P&L under 0.0695, as above, and also under the listed
+    coefficient (`*_listed` fields). The taker entry's fee uses the coefficient listed at
+    entry, and the exit fee the one listed at exit. If either is unknown, the listed
+    P&L is missing for that trade. It is never assumed.
+  * `move-settle` reports both versions of each variant: maker and taker at 0.0695, and
+    maker and taker at the listed coefficient. The decision table is applied to each.
+    A result counts toward proposing a live version only if it holds under both
+    coefficients. Retirement under 0.0695 retires the variant (the listed coefficient
+    is the higher one).
+  * Once a preview or fill confirms the coefficient, a recorded change names the version
+    that applies. Nothing already recorded is altered.
+* **Forecast preparation.** Before `move-scan`, the task runs `move-forecast`. It records
+  `python run.py forecast --season S --week W` for any week that has a game whose entry
+  window is open, or opens within 24 h, and lacks a usable recorded forecast (no run,
+  no `own_line` or no `margin_dist`).
+  * It runs only when `track.model_version()` shows committed code; otherwise
+    `forecast` would not record.
+  * It defers while a PM-MOVE exit is due within 30 min.
+  * Each check that finds such a game is logged as a `prep` record with what was run
+    and whether it resolved the gap.
+  * `move-exit`'s wait now ends 110 min after the task started, not after move-exit
+    started.
+
+  This changes only when forecasts get recorded, not the entry or exit rules. Inputs
+  are still the latest recorded `forecast` run.
