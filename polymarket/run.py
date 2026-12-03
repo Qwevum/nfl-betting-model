@@ -20,6 +20,9 @@
   python -m polymarket.run move-scan [--week N] [--dry-run] | move-exit [--dry-run] | move-settle
       PM-MOVE paper strategy (polymarket/move.py; protocol in docs/EXPERIMENTS.md): enter games
       84-168 h before kickoff when |own line - Polymarket line| >= 4, close before kickoff, report.
+  python -m polymarket.run move-forecast [--dry-run]
+      Record `run.py forecast` for weeks with a game entering the PM-MOVE window within 24 h and no
+      usable recorded forecast (free; committed code only). Run by tools/move_task.cmd.
 
 Paper, record, PM-MOVE and plan mode call only public endpoints (no API keys needed).
 """
@@ -205,6 +208,9 @@ def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now
           "Edge = model prob - price - taker fee, $ per $1 contract. * = the sportsbook consensus alone shows "
           "that edge too: it is a book-vs-Polymarket disagreement, not model skill (the model is anchored to "
           "the consensus and has no demonstrated edge over the closing line).")
+    flag = edge.fee_flag(markets.listed_coefficients(mk), s.taker_fee_coefficient)
+    if flag:
+        print(f"  ! {flag} Paper edges above use {s.taker_fee_coefficient:g}.")
     if loss_hit:
         print(f"  ! Daily loss limit reached (settled today: ${state['pnl_today']:,.2f}); no new paper trades.")
     if problems:
@@ -221,7 +227,8 @@ def cmd_paper(args, client=None, ledger: Path | None = None, forecasts=None, now
                                 "forecast_snapshot_id": meta["snapshot_id"], "forecast_source": meta["source"],
                                 "forecast_completed_utc": meta["prediction_completed_utc"], "bankroll": bankroll,
                                 "evaluated": len(evals), "trades": sum(1 for d in evals if d["contracts"]),
-                                "unmatched": len(problems), "settings": str(vars(s))}], recorded_utc=when)
+                                "unmatched": len(problems), "settings": str(vars(s)),
+                                "listed_fee_coefficients": markets.listed_coefficients(mk)}], recorded_utc=when)
     store.append(path, "evaluation", [{"run_id": run_id, **d} for d in evals], recorded_utc=when)
     if problems:
         store.append(path, "unmatched", [{"run_id": run_id, "season": season, "week": week, "what": p.what,
@@ -449,6 +456,17 @@ def default_env(s, now):
                     verify_logs=integrity.verify_all, input_fn=input, isatty=sys.stdin.isatty)
 
 
+def live_fee_notes(mk, s) -> list[str]:
+    """The fee uncertainty as it bears on live mode's edge math (printed in plan and live runs)."""
+    flag = edge.fee_flag(markets.listed_coefficients(mk), s.taker_fee_coefficient)
+    if not flag:
+        return []
+    return [flag, "Live edges above assume a 0 maker fee (post-only orders; edge.maker_fee). Each order's preview "
+                  "must report 0 maker bps or the order is aborted, and the preview's fee fields are recorded with "
+                  "the intent. If the listed coefficient also applied to maker fills, the preview check would "
+                  "refuse every order rather than trade at an overstated edge."]
+
+
 def cmd_live(args, client=None, env=None, forecasts=None, settings=None, now=None) -> list:
     """Plan (default) or, with --mode live, place real orders. See polymarket/live.py."""
     from . import live
@@ -493,6 +511,8 @@ def cmd_live(args, client=None, env=None, forecasts=None, settings=None, now=Non
                 print(f"  - {p['game_id']} {p['side'] or ''}: {p['reasons']}")
         for p in problems + unmatched:
             print(f"  not matched / not used: {p.what}: {p.reason}")
+        for line in live_fee_notes(mk, s):
+            print(f"  ! {line}")
         if st.active_lockouts:
             print("  ! loss-limit lockout active: live orders are refused until `live-reset`")
         if not is_live:
@@ -518,6 +538,7 @@ def cmd_live(args, client=None, env=None, forecasts=None, settings=None, now=Non
             "run_id": run_id, "season": season, "week": week, "forecast_run_id": meta["run_id"],
             "forecast_completed_utc": meta["prediction_completed_utc"], "orders": len(orders),
             "total_at_risk": round(total, 2), "buying_power": buying_power, "bankroll": bank,
+            "listed_fee_coefficients": markets.listed_coefficients(mk),
             "settings": {k: getattr(s, k) for k in vars(s) if k.startswith("live_") or k in ("min_edge", "max_spread")},
         }], env.creds)
         sent = live.execute(env, auth, orders, run_id)
@@ -625,11 +646,18 @@ def main(argv=None):
     mx.add_argument("--wait-minutes", type=float, default=move.EXIT_WAIT_MINUTES,
                     help="wait for exits due within this many minutes (default %(default)g)")
     mx.add_argument("--game", help="dry runs only: preview the exit of this game now, both sides, no position")
+    mx.add_argument("--started", type=float,
+                    help="the scheduled task's start (epoch seconds): waiting ends 110 min after it")
+    mf = sub.add_parser("move-forecast", help="PM-MOVE: record a forecast for weeks with games entering the "
+                                              "entry window without one (free; committed code only)")
+    mf.add_argument("--dry-run", action="store_true", help="report what would run; run and record nothing")
+    mf.add_argument("--no-refresh", action="store_true", help="use the cached nflverse schedule")
     sub.add_parser("move-settle", help="PM-MOVE paper: metrics, fill rate, baseline, pre-registered looks")
     args = ap.parse_args(argv)
     {"paper": cmd_paper, "settle": cmd_settle, "record": cmd_record, "ticks": cmd_ticks,
      "live": cmd_live, "live-cancel": cmd_live_cancel, "live-reset": cmd_live_reset,
-     "move-scan": move.cmd_scan, "move-exit": move.cmd_exit, "move-settle": move.cmd_settle}[args.cmd](args)
+     "move-scan": move.cmd_scan, "move-exit": move.cmd_exit, "move-settle": move.cmd_settle,
+     "move-forecast": move.cmd_prep}[args.cmd](args)
 
 
 if __name__ == "__main__":

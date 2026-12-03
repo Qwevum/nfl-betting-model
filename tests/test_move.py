@@ -48,10 +48,11 @@ def runs(own_line=0.0, kick=KICK, dist=FLAT):
                                                    "prediction_completed_utc": "2026-12-01T16:00:00Z"})}
 
 
-def event(away="min", home="ne", slug=SLUG, start=KICK):
+def event(away="min", home="ne", slug=SLUG, start=KICK, fee=0.11):
+    extra = {} if fee is None else {"feeCoefficient": fee}
     return {"slug": slug.replace("aec-", ""), "markets": [{
         "slug": slug, "sportsMarketType": "football_team_full_game_winner", "active": True, "closed": False,
-        "orderPriceMinTickSize": 0.0025, "gameStartTime": fmt(start), "status": "MARKET_STATUS_OPEN",
+        "orderPriceMinTickSize": 0.0025, "gameStartTime": fmt(start), "status": "MARKET_STATUS_OPEN", **extra,
         "marketSides": [{"long": True, "team": {"ordering": "away", "abbreviation": away}},
                         {"long": False, "team": {"ordering": "home", "abbreviation": home}}]}]}
 
@@ -426,6 +427,199 @@ class Forecasts(unittest.TestCase):
     def test_forecast_slate_records_own_line(self):
         from nflmodel import store as st
         self.assertIn("own_line", st.GAME_FORECAST_FIELDS)
+
+
+class Fees(unittest.TestCase):
+    """The listed feeCoefficient is recorded and P&L is reported under it as well as under 0.0695."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "m.jsonl"
+        self.due = KICK - pd.Timedelta(minutes=S.live_cancel_minutes_before_kickoff)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def close_at_due(self, c):
+        with redirect_stdout(io.StringIO()):
+            move.cmd_exit(SimpleNamespace(dry_run=False, wait_minutes=110, game=None), client=c, now=self.due,
+                          path=self.path, settings=S, sleep=lambda s: None, now_fn=lambda: self.due)
+        return move.ledger_state(self.path)
+
+    def test_listed_coefficient_parsed(self):
+        from polymarket import markets
+        mk, _ = markets.parse_events([event(fee=0.11), event("atl", "cle", "aec-nfl-atl-cle", fee=None),
+                                      event("kc", "cin", "aec-nfl-kc-cin", fee="n/a")])
+        self.assertEqual([m.fee_coefficient for m in mk], [0.11, None, None])
+        self.assertEqual(markets.listed_coefficients(mk), [0.11])
+
+    def test_every_observation_and_trade_carries_both(self):
+        c = FakeClient({SLUG: bbo(0.495, 0.505, traded=100)})
+        scan(c, self.path, own_line=6.0)                         # model: home at ask 0.505
+        recs = store.read(self.path)
+        self.assertTrue(all(r["data"]["listed_fee_coefficient"] == 0.11 for r in recs if r["kind"] == "observation"))
+        e = move.ledger_state(self.path).entries[(GID, "model")]
+        ask = 1 - 0.495
+        self.assertAlmostEqual(e["taker_cost"], ask + 0.0695 * ask * (1 - ask))
+        self.assertAlmostEqual(e["taker_cost_listed"], ask + 0.11 * ask * (1 - ask))
+        c.quotes[SLUG] = bbo(0.40, 0.41, traded=100)
+        x = self.close_at_due(c).exits[(GID, "model")]
+        bid = 1 - 0.41
+        self.assertEqual(x["listed_fee_coefficient"], 0.11)
+        self.assertAlmostEqual(x["taker_pnl"], bid - 0.0695 * bid * (1 - bid) - e["taker_cost"])
+        self.assertAlmostEqual(x["taker_pnl_listed"], bid - 0.11 * bid * (1 - bid) - e["taker_cost_listed"])
+        self.assertLess(x["taker_pnl_listed"], x["taker_pnl"])
+        exit_obs = [r["data"] for r in store.read(self.path) if r["kind"] == "observation"][-1]
+        self.assertEqual((exit_obs["purpose"], exit_obs["listed_fee_coefficient"]), ("exit", 0.11))
+
+    def test_unknown_coefficient_is_never_assumed(self):
+        c = FakeClient({SLUG: bbo(0.495, 0.505, traded=100)}, [event(fee=None)])
+        scan(c, self.path, own_line=6.0)
+        x = self.close_at_due(c).exits[(GID, "model")]
+        self.assertIsNotNone(x["taker_pnl"])
+        self.assertIsNone(x["taker_pnl_listed"])
+        self.assertIsNone(x["listed_fee_coefficient"])
+
+    def test_settle_reports_both(self):
+        ex = [{"game_id": f"g{i}", "arm": arm, "side": "home", "kickoff_utc": f"2026-12-1{i}T18:00:00Z",
+               "status": "ok", "maker_filled": False, "maker_pnl": None, "taker_pnl": 0.01,
+               "taker_pnl_listed": 0.004, "listed_fee_coefficient": 0.11, "exit_bid": 0.5}
+              for i in range(3) for arm in move.ARMS]
+        store.append(self.path, "exit", ex)
+        sc = move.score(self.path)
+        self.assertAlmostEqual(sc["arms"]["model"]["taker_listed"]["mean"], 0.004)
+        self.assertEqual(sc["listed"], [0.11])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            move.cmd_settle(SimpleNamespace(), path=self.path)
+        self.assertIn("taker (listed)", out.getvalue())
+        self.assertIn("holds in both rows", out.getvalue())
+
+    def test_fee_flag(self):
+        from polymarket import edge
+        self.assertIsNone(edge.fee_flag([], 0.0695))
+        self.assertIsNone(edge.fee_flag([0.0695], 0.0695))
+        msg = edge.fee_flag([0.11], 0.0695)
+        self.assertIn("FEE UNCONFIRMED", msg)
+        self.assertIn("1.01 cents", msg)           # (0.11 - 0.0695) x 0.25
+
+    def test_live_flags_the_uncertainty_and_keeps_preview_fees(self):
+        from polymarket import live, markets, run as pmrun
+        mk, _ = markets.parse_events([event(fee=0.11)])
+        notes = pmrun.live_fee_notes(mk, S)
+        self.assertEqual(len(notes), 2)
+        self.assertIn("0 maker fee", notes[1])
+        self.assertEqual(pmrun.live_fee_notes(markets.parse_events([event(fee=0.0695)])[0], S), [])
+        pv = {"price": {"value": "0.5"}, "makerCommissionsBasisPoints": 0, "takerCommissionsBasisPoints": 110,
+              "feeCoefficient": "0.11", "quantity": 1}
+        self.assertEqual(live.preview_fees(pv), {"makerCommissionsBasisPoints": 0, "takerCommissionsBasisPoints": 110,
+                                                 "feeCoefficient": "0.11"})
+
+
+def sched(*games):
+    return pd.DataFrame([{"game_id": g, "season": 2026, "week": w, "away_team": "A", "home_team": "H",
+                          "kickoff_utc": k} for g, w, k in games])
+
+
+def both_games():
+    return {(2026, 14): (pd.concat([fc_rows(2.0), fc_rows(2.0, KICK, "2026_14_ATL_CLE", "ATL", "CLE")]),
+                         {"run_id": "fc2", "dist": FLAT})}
+
+
+class ForecastPrep(unittest.TestCase):
+    """move-forecast: a forecast is run for weeks with games entering the window without own_line."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "m.jsonl"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def games(self):
+        return sched((GID, 14, KICK),                                              # in the window now
+                     ("2026_14_ATL_CLE", 14, NOW + pd.Timedelta(hours=168 + 20)),  # window opens in 20 h
+                     ("2026_15_X_Y", 15, NOW + pd.Timedelta(hours=168 + 30)),      # opens in 30 h: not yet
+                     ("2026_13_P_Q", 13, NOW + pd.Timedelta(hours=60)))            # window already closed
+
+    def test_needs(self):
+        r = runs(own_line=float("nan"))
+        needs = move.prep_needs(self.games(), r, NOW)
+        self.assertEqual([n["game_id"] for n in needs], [GID, "2026_14_ATL_CLE"])
+        self.assertIn("no own_line", needs[0]["reason"])
+        self.assertIn("does not include", needs[1]["reason"])
+        ok = runs(own_line=2.0)
+        self.assertEqual([n["game_id"] for n in move.prep_needs(sched((GID, 14, KICK)), ok, NOW)], [])
+        no_dist = runs(own_line=2.0, dist=None)
+        self.assertIn("margin_dist", move.prep_needs(sched((GID, 14, KICK)), no_dist, NOW)[0]["reason"])
+        self.assertIn("no recorded", move.prep_needs(sched((GID, 14, KICK)), {}, NOW)[0]["reason"])
+
+    def prep(self, version="abc1234", dry=False, after=None, before=None):
+        calls = []
+        seq = iter([before if before is not None else runs(own_line=float("nan")), after or runs(own_line=2.0)])
+        with redirect_stdout(io.StringIO()):
+            res = move.cmd_prep(SimpleNamespace(dry_run=dry), now=NOW, path=self.path,
+                                games=sched((GID, 14, KICK), ("2026_14_ATL_CLE", 14, KICK)),
+                                forecast_fn=lambda s, w: calls.append((s, w)) or 0, version_fn=lambda: version,
+                                runs_fn=lambda: next(seq))
+        return res, calls
+
+    def test_runs_once_per_week_and_records(self):
+        res, calls = self.prep(after=both_games())
+        self.assertEqual(calls, [(2026, 14)])
+        a = res["actions"][0]
+        self.assertEqual((a["action"], a["exit_code"], a["forecast_run_id"], a["resolved"]),
+                         ("ran forecast", 0, "fc2", True))
+        rec = [r for r in store.read(self.path) if r["kind"] == "prep"]
+        self.assertEqual(len(rec), 1)
+        self.assertEqual(rec[0]["data"]["model_version"], "abc1234")
+        self.assertTrue(store.verify(self.path)[0])
+
+    def test_reports_a_forecast_that_did_not_resolve(self):
+        res, _ = self.prep(after=runs(own_line=float("nan")))
+        self.assertFalse(res["actions"][0]["resolved"])
+        self.assertEqual(len(res["actions"][0]["still_missing"]), 2)
+
+    def test_only_from_committed_code(self):
+        for v in ("abc1234-modified", "unknown"):
+            res, calls = self.prep(version=v)
+            self.assertEqual(calls, [])
+            self.assertTrue(res["actions"][0]["action"].startswith("skipped"))
+        self.assertEqual(sum(r["kind"] == "prep" for r in store.read(self.path)), 2)   # logged what it did
+
+    def test_dry_run_runs_and_records_nothing(self):
+        res, calls = self.prep(dry=True)
+        self.assertEqual(calls, [])
+        self.assertTrue(res["actions"][0]["action"].startswith("dry run"))
+        self.assertFalse(self.path.exists())
+
+    def test_nothing_needed_records_nothing(self):
+        res, calls = self.prep(before=both_games())
+        self.assertEqual((res["needs"], calls), ([], []))
+        self.assertFalse(self.path.exists())
+
+    def test_deferred_when_an_exit_is_due_soon(self):
+        other = "2026_13_KC_LA"
+        store.append(self.path, "entry", [{"game_id": other, "arm": "model", "side": "away", "week": 13,
+                                           "kickoff_utc": fmt(NOW + pd.Timedelta(minutes=50)),
+                                           "exit_due_utc": fmt(NOW + pd.Timedelta(minutes=20)),
+                                           "market_slug": "aec-nfl-kc-lar"}])
+        res, calls = self.prep()
+        self.assertEqual(calls, [])
+        self.assertTrue(res["actions"][0]["action"].startswith("deferred"))
+
+    def test_exit_wait_counts_from_the_task_start(self):
+        a = SimpleNamespace(wait_minutes=110.0, started=None)
+        self.assertEqual(move.exit_wait(a, NOW), 110.0)
+        a.started = (NOW - pd.Timedelta(minutes=25)).timestamp()
+        self.assertAlmostEqual(move.exit_wait(a, NOW), 85.0)
+        a.started = (NOW - pd.Timedelta(minutes=200)).timestamp()
+        self.assertEqual(move.exit_wait(a, NOW), 0.0)
+
+    def test_task_script_order(self):
+        txt = (Path(move.ROOT) / "tools" / "move_task.cmd").read_text(encoding="utf-8")
+        i = [txt.index(f"-m polymarket.run {c}") for c in ("move-forecast", "move-scan", "move-exit --started")]
+        self.assertEqual(i, sorted(i))
 
 
 class PaperOnly(unittest.TestCase):

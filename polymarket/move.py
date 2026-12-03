@@ -8,7 +8,12 @@ filled only when a later observation shows the price trading through it; (b) tak
 plus the taker fee. Exit at our side's best bid (less the taker fee) at kickoff minus
 `live_cancel_minutes_before_kickoff`. A no-model baseline takes a random side of the same games.
 
-Commands (polymarket/run.py): move-scan, move-exit, move-settle.
+Fee coefficient (amendment of 2026-12-03, before any PM-MOVE record): the protocol's taker fee is
+0.0695 p(1-p), but the markets list `feeCoefficient` 0.11. Every observation records the listed value;
+entries and exits carry P&L under both (the `*_listed` fields), and move-settle reports both until a
+real order preview or fill confirms which applies.
+
+Commands (polymarket/run.py): move-forecast, move-scan, move-exit, move-settle.
 
 This module never places, previews or cancels an order: it reads only the public `/events` and
 `/bbo` endpoints, and it does not import polymarket/live.py.
@@ -16,18 +21,21 @@ This module never places, previews or cancels an order: it reads only the public
 Log: logs/polymarket_move.jsonl, written only through nflmodel/store.append (append-only,
 hash-chained; `python run.py verify-log` checks it). Record kinds:
   run          one per scan or exit run: command, time, the fixed rule values, settings used
-  observation  one per game per fetch: bid, ask, last trade, contracts traded, state, and for
-               games in the window the own line, implied line and g
+  observation  one per game per fetch: bid, ask, last trade, contracts traded, state, the market's
+               listed fee coefficient, and for games in the window the own line, implied line and g
   entry        one per arm (model, baseline) per game, at the earliest qualifying observation
   fill         the maker order of one arm counted as filled, with the observation that showed it
   exit         one per arm: exit observation, status, P&L per variant
   unmatched    a game in the window (or with a position) that could not be evaluated, and why
+  prep         move-forecast: games entering the window without a usable forecast, and what was run
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,7 +48,7 @@ from nflmodel.model import _norm_cdf
 from nflmodel.report import table
 from nflmodel.timeutil import fmt, now_utc, parse_utc
 
-from . import client as pm, config, markets
+from . import client as pm, config, edge, markets
 
 ROOT = Path(__file__).resolve().parent.parent
 STORE = ROOT / "logs" / "polymarket_move.jsonl"
@@ -51,6 +59,12 @@ WINDOW_HOURS = (84.0, 168.0)   # entry window, hours before kickoff, both ends i
 TAKER_FEE = 0.0695             # fee per contract = TAKER_FEE * p * (1 - p), entry (taker) and exit
 LINE_RANGE = (-60.0, 60.0)     # implied-line search range (forecast.LIMITS["spread"])
 LOOKS = (50, 100)
+# P&L variants: maker / taker at the protocol's 0.0695, and the same under the market's listed coefficient
+VARIANTS = ("maker", "taker", "maker_listed", "taker_listed")
+PNL_FIELD = {"maker": "maker_pnl", "taker": "taker_pnl", "maker_listed": "maker_pnl_listed",
+             "taker_listed": "taker_pnl_listed"}      # the exit record's field for each variant
+VARIANT_LABEL = {"maker": f"maker ({TAKER_FEE:g})", "taker": f"taker ({TAKER_FEE:g})",
+                 "maker_listed": "maker (listed)", "taker_listed": "taker (listed)"}
 ARMS = ("model", "baseline")
 ON_TIME_MINUTES = 10.0         # an exit observed within this long after the due time is "ok", later "late"
 # Pacing: /events handled 2 requests a second; /book returned 429 above ~20 a minute (CLAUDE.md).
@@ -58,6 +72,10 @@ ON_TIME_MINUTES = 10.0         # an exit observed within this long after the due
 EVENTS_PAUSE = 1.0
 BBO_PAUSE = 3.5
 EXIT_WAIT_MINUTES = 110.0      # move-exit waits for exits due before the next 2-hourly run
+# move-forecast (run by tools/move_task.cmd before move-scan)
+PREP_LOOKAHEAD_HOURS = 24.0    # games whose entry window is open or opens within this many hours
+PREP_EXIT_GUARD_MINUTES = 30.0  # no forecast run while a PM-MOVE exit is due this soon (it would delay the exit)
+FORECAST_TIMEOUT_MINUTES = 45.0
 OPEN = "MARKET_STATE_OPEN"
 EPS = 1e-9
 
@@ -116,8 +134,13 @@ def implied_line(mid_away: float, dist: Dist, lo: float = LINE_RANGE[0], hi: flo
 
 # ---------------------------------------------------------------- prices
 
-def fee(p: float) -> float:
-    return TAKER_FEE * p * (1.0 - p)
+def fee(p: float, coef: float = TAKER_FEE) -> float:
+    return coef * p * (1.0 - p)
+
+
+def listed_fee(p: float | None, coef: float | None) -> float | None:
+    """The taker fee under the market's listed coefficient (None if either is unknown)."""
+    return None if p is None or coef is None else fee(p, coef)
 
 
 def side_prices(obs: dict, side: str) -> dict:
@@ -220,6 +243,10 @@ def make_entry(arm: str, side: str, obs: dict, sig: dict, fc: dict, lead_hours: 
         "bid": obs["bid"], "ask": obs["ask"], "last": obs["last"], "traded": obs["traded"], **sig,
         "maker_level": sp["bid"], "taker_price": ask, "taker_fee": None if ask is None else fee(ask),
         "taker_cost": None if ask is None else ask + fee(ask),
+        "listed_fee_coefficient": obs.get("listed_fee_coefficient"),
+        "taker_fee_listed": listed_fee(ask, obs.get("listed_fee_coefficient")),
+        "taker_cost_listed": None if listed_fee(ask, obs.get("listed_fee_coefficient")) is None
+        else ask + listed_fee(ask, obs.get("listed_fee_coefficient")),
         "exit_due_utc": fmt(exit_due(kick, cancel_minutes)), "cancel_minutes": cancel_minutes,
         "forecast_run_id": forecast_meta.get("run_id"),
         "forecast_completed_utc": forecast_meta.get("prediction_completed_utc"),
@@ -233,7 +260,8 @@ def make_exit(entry: dict, obs: dict | None, filled: bool, now: pd.Timestamp) ->
            "kickoff_utc": entry["kickoff_utc"], "exit_due_utc": entry["exit_due_utc"],
            "observed_utc": obs["observed_utc"] if obs else fmt(now), "exit_bid": None, "exit_fee": None,
            "exit_value": None, "maker_filled": bool(filled), "maker_pnl": None, "taker_pnl": None,
-           "late_minutes": None}
+           "late_minutes": None, "listed_fee_coefficient": obs.get("listed_fee_coefficient") if obs else None,
+           "exit_fee_listed": None, "exit_value_listed": None, "maker_pnl_listed": None, "taker_pnl_listed": None}
     t = parse_utc(out["observed_utc"])
     if obs is None or t >= kick:
         return {**out, "status": "missed", "reason": "no observation before kickoff"}
@@ -244,10 +272,19 @@ def make_exit(entry: dict, obs: dict | None, filled: bool, now: pd.Timestamp) ->
     if bid is None:
         return {**out, "status": "no bid", "reason": "no bid on our side at exit", "late_minutes": round(late, 2)}
     value = bid - fee(bid)
+    maker_ok = filled and entry.get("maker_level") is not None
+    # listed-coefficient variant: the exit fee at the coefficient listed now, the taker entry's at the one
+    # listed at entry (the maker entry pays no fee either way); unknown coefficient -> None, never assumed
+    xf = listed_fee(bid, out["listed_fee_coefficient"])
+    v_l = None if xf is None else bid - xf
     return {**out, "status": "ok" if late <= ON_TIME_MINUTES else "late", "reason": "",
             "exit_bid": bid, "exit_fee": fee(bid), "exit_value": value, "late_minutes": round(late, 2),
-            "maker_pnl": (value - entry["maker_level"]) if filled and entry.get("maker_level") is not None else None,
-            "taker_pnl": (value - entry["taker_cost"]) if entry.get("taker_cost") is not None else None}
+            "maker_pnl": (value - entry["maker_level"]) if maker_ok else None,
+            "taker_pnl": (value - entry["taker_cost"]) if entry.get("taker_cost") is not None else None,
+            "exit_fee_listed": xf, "exit_value_listed": v_l,
+            "maker_pnl_listed": (v_l - entry["maker_level"]) if maker_ok and v_l is not None else None,
+            "taker_pnl_listed": (v_l - entry["taker_cost_listed"])
+            if v_l is not None and entry.get("taker_cost_listed") is not None else None}
 
 
 @dataclass
@@ -289,7 +326,7 @@ def write(path: Path | None, run: dict, kinds: list[tuple[str, list[dict]]]) -> 
 
 def run_record(command: str, run_id: str, now: pd.Timestamp, s, dry: bool, **extra) -> dict:
     return {"run_id": run_id, "command": command, "now_utc": fmt(now), "gap": GAP, "window_hours": list(WINDOW_HOURS),
-            "taker_fee": TAKER_FEE, "cancel_minutes": s.live_cancel_minutes_before_kickoff,
+            "taker_fee": TAKER_FEE, "fee_variants": [TAKER_FEE, "listed"], "cancel_minutes": s.live_cancel_minutes_before_kickoff,
             "kickoff_match_minutes": s.kickoff_match_minutes, "dry_run": dry, **extra}
 
 
@@ -354,14 +391,24 @@ def fetch_markets(client, weeks: list[int], sleep) -> tuple[list[markets.GameMar
     return mk, bad
 
 
-def observe(client, game_id: str, slug: str, now_fn) -> dict:
-    """One /bbo read. A failure is returned as an observation with `error` (never retried here)."""
+def observe(client, game_id: str, slug: str, now_fn, listed: float | None = None) -> dict:
+    """One /bbo read, stamped with the market's listed fee coefficient (from /events; None: unknown).
+    A failure is returned as an observation with `error` (never retried here)."""
     try:
         md = pm._call(client.markets.bbo, slug) or {}
-        return observation_from_bbo(md.get("marketData") or {}, game_id, slug, now_fn())
+        obs = observation_from_bbo(md.get("marketData") or {}, game_id, slug, now_fn())
     except Exception as e:   # noqa: BLE001 - any failure is recorded, never guessed around
-        return {"game_id": game_id, "market_slug": slug, "observed_utc": fmt(now_fn()), "state": "",
-                "bid": None, "ask": None, "last": None, "traded": None, "error": pm.short_error(e)}
+        obs = {"game_id": game_id, "market_slug": slug, "observed_utc": fmt(now_fn()), "state": "",
+               "bid": None, "ask": None, "last": None, "traded": None, "error": pm.short_error(e)}
+    obs["listed_fee_coefficient"] = listed
+    return obs
+
+
+def listed_by_slug(client, week: int, sleep) -> tuple[dict, str | None]:
+    """{market slug: listed fee coefficient} for one week, from one /events request (and why not)."""
+    mk, bad = fetch_markets(client, [week], sleep)
+    why = next((p.reason for p in bad if p.what == f"week {week}"), None)
+    return {m.market_slug: m.fee_coefficient for m in mk}, why
 
 
 # ---------------------------------------------------------------- scan
@@ -399,13 +446,14 @@ def scan(client, *, now: pd.Timestamp, s, runs: dict, path: Path | None = None, 
     pairs, unmatched = markets.match(fc_df, mk, s.kickoff_match_minutes)
     problems += [p for p in unmatched if p.what in targets]
     slug_of = {r["game_id"]: m.market_slug for r, m in pairs}
+    listed_of = {r["game_id"]: m.fee_coefficient for r, m in pairs}
 
     obs_recs, entries, fills, rows = [], [], [], []
     for i, gid in enumerate(sorted(slug_of, key=lambda g: (targets[g][0]["kickoff_utc"], g))):
         r, meta, lead, window_game = targets[gid]
         if i:
             sleep(BBO_PAUSE)
-        obs = observe(client, gid, slug_of[gid], now_fn)
+        obs = observe(client, gid, slug_of[gid], now_fn, listed_of[gid])
         obs.update(purpose="scan", lead_hours=round(lead, 3))
         # 1) fill checks for resting maker bids of this game
         for arm in ARMS:
@@ -455,15 +503,17 @@ def scan(client, *, now: pd.Timestamp, s, runs: dict, path: Path | None = None, 
                      "" if obs.get("bid") is None else f"{obs['bid']:.4f}",
                      "" if obs.get("ask") is None else f"{obs['ask']:.4f}",
                      "" if sp["bid"] is None else f"{sp['bid']:.4f}",
-                     "" if sp["ask"] is None else f"{sp['ask']:.4f} + {fee(sp['ask']):.4f}", action])
+                     "" if sp["ask"] is None else f"{sp['ask']:.4f} + {fee(sp['ask']):.4f}",
+                     "" if sp["ask"] is None or listed_of[gid] is None
+                     else f"{listed_of[gid]:g}: {fee(sp['ask'], listed_of[gid]):.4f}", action])
     unmatched = [{"game_id": p.what, "reason": p.reason} for p in problems]
     records = [("observation", obs_recs), ("fill", fills), ("entry", entries), ("unmatched", unmatched)]
     return {"rows": rows, "records": records, "problems": problems, "observations": obs_recs,
-            "entries": entries, "fills": fills}
+            "entries": entries, "fills": fills, "listed": markets.listed_coefficients([m for _, m in pairs])}
 
 
 SCAN_HEADER = ["Game", "Kickoff (UTC)", "Lead h", "Own line", "PM line", "g", "Side", "Away bid", "Away ask",
-               "Maker bid (side)", "Taker ask + fee (side)", "Action"]
+               "Maker bid (side)", "Taker ask + fee (side)", "Listed coef: fee", "Action"]
 
 
 def cmd_scan(args, client=None, now=None, path: Path | None = None, runs: dict | None = None, settings=None,
@@ -483,7 +533,7 @@ def cmd_scan(args, client=None, now=None, path: Path | None = None, runs: dict |
     print(f"\n=== PM-MOVE scan (paper) {fmt(now)} ===  window {WINDOW_HOURS[0]:g}-{WINDOW_HOURS[1]:g} h before "
           f"kickoff, |g| >= {GAP:g}, exit {s.live_cancel_minutes_before_kickoff:g} min before kickoff\n")
     if res["rows"]:
-        print(table(res["rows"], SCAN_HEADER, "llrrrrlrrrrl"))
+        print(table(res["rows"], SCAN_HEADER, "llrrrrlrrrrrl"))
         print("\nLines are home minus away (positive = home favored). PM line: the margin implied by the "
               "Polymarket mid through the model's key-number distribution (tie = 0.5). g = own - PM; |g| >= "
               f"{GAP:g} enters the model's side. Side prices are for the Side team (home: 1 - away ask / bid).")
@@ -491,6 +541,9 @@ def cmd_scan(args, client=None, now=None, path: Path | None = None, runs: dict |
         print("No game in the entry window and no open position.")
     for p in res["problems"]:
         print(f"  not evaluated: {p.what}: {p.reason}")
+    flag = edge.fee_flag(res.get("listed", []), TAKER_FEE)
+    if flag:
+        print(f"  ! {flag} PM-MOVE records the listed value and reports taker P&L under both.")
     for f_ in res.get("fills", []):
         print(f"  maker fill: {f_['game_id']} ({f_['arm']}): {f_['how']}")
     if args.dry_run:
@@ -526,10 +579,16 @@ def due_positions(st: State, now: pd.Timestamp, wait_minutes: float) -> tuple[di
     return now_due, soon, missed
 
 
-def close(client, st: State, gid: str, entries: list[dict], now_fn) -> tuple[dict, list, list]:
-    """Observe one game at its exit time; fill checks on that observation, then one exit per arm."""
-    obs = observe(client, gid, entries[0]["market_slug"], now_fn)
+def close(client, st: State, gid: str, entries: list[dict], now_fn, sleep=time.sleep) -> tuple[dict, list, list]:
+    """Observe one game at its exit time (/events for the listed fee coefficient, then /bbo); fill
+    checks on that observation, then one exit per arm."""
+    slug = entries[0]["market_slug"]
+    listed, why = listed_by_slug(client, int(entries[0]["week"]), sleep)
+    obs = observe(client, gid, slug, now_fn, listed.get(slug))
     obs["purpose"] = "exit"
+    if why or slug not in listed:
+        obs["listed_fee_note"] = why or "market not in this week's events"
+
     fills, exits = [], []
     for e in entries:
         key = (gid, e["arm"])
@@ -560,7 +619,7 @@ def exit_pass(client, *, now: pd.Timestamp, path: Path | None = None, wait_minut
         if fetched:
             sleep(BBO_PAUSE)
         fetched += 1
-        o, f_, x = close(client, st, gid, es, now_fn)
+        o, f_, x = close(client, st, gid, es, now_fn, sleep)
         obs_recs.append(o)
         fills.extend(f_)
         exits.extend(x)
@@ -598,8 +657,8 @@ def preview_exit(client, gid: str, runs: dict, s, now: pd.Timestamp, sleep=time.
     if not pairs:
         why = "; ".join(p.reason for p in unmatched if p.what == gid) or "no open market"
         raise SystemExit(f"{gid}: market not matched ({why})")
-    slug = pairs[0][1].market_slug
-    obs = observe(client, gid, slug, lambda: now)
+    slug, listed = pairs[0][1].market_slug, pairs[0][1].fee_coefficient
+    obs = observe(client, gid, slug, lambda: now, listed)
     kick = parse_utc(r["kickoff_utc"])
     out = []
     for side in ("away", "home"):
@@ -609,8 +668,20 @@ def preview_exit(client, gid: str, runs: dict, s, now: pd.Timestamp, sleep=time.
         x = make_exit(e, obs, False, now)
         out.append([gid, slug, side, r["away_team"] if side == "away" else r["home_team"], x["exit_due_utc"],
                     obs.get("state", ""), _f(x["exit_bid"], ".4f"), _f(x["exit_fee"], ".4f"),
-                    _f(x["exit_value"], ".4f"), x["status"] + (f" ({x['reason']})" if x["reason"] else "")])
+                    _f(x["exit_value"], ".4f"), "" if listed is None else f"{listed:g}",
+                    _f(x["exit_fee_listed"], ".4f"), _f(x["exit_value_listed"], ".4f"), x["status"] + (f" ({x['reason']})" if x["reason"] else "")])
     return out
+
+
+def exit_wait(args, now: pd.Timestamp) -> float:
+    """Minutes move-exit may wait. With --started (the task's start, epoch seconds) the wait ends
+    EXIT_WAIT_MINUTES after the task started, so time spent on move-forecast and move-scan counts."""
+    wait = float(args.wait_minutes)
+    started = getattr(args, "started", None)
+    if started is not None:
+        used = (now - pd.Timestamp(float(started), unit="s", tz="UTC")).total_seconds() / 60
+        wait = max(0.0, min(wait, EXIT_WAIT_MINUTES - used))
+    return wait
 
 
 def cmd_exit(args, client=None, now=None, path: Path | None = None, runs: dict | None = None, settings=None,
@@ -624,11 +695,13 @@ def cmd_exit(args, client=None, now=None, path: Path | None = None, runs: dict |
         rows = preview_exit(client, args.game, runs if runs is not None else forecast_runs(), s, now, sleep)
         print(f"\n=== PM-MOVE exit preview (dry run, no position) {fmt(now)} ===\n")
         print(table(rows, ["Game", "Market", "Side", "Team", "Exit due (UTC)", "State", "Side bid", "Exit fee",
-                           "Exit value", "Status if closed now"], "lllllllrrrl"))
-        print("\nExit value = our side's best bid - taker fee 0.0695 p(1-p). Dry run: nothing recorded.")
+                           "Exit value", "Listed coef", "Fee @listed", "Value @listed", "Status if closed now"],
+                    "lllllllrrrrrrl"))
+        print(f"\nExit value = our side's best bid - taker fee {TAKER_FEE:g} p(1-p); @listed: the same with the "
+              "market's listed feeCoefficient (unconfirmed which applies). Dry run: nothing recorded.")
         return {"preview": rows}
-    res = exit_pass(client, now=now, path=path, wait_minutes=args.wait_minutes, dry_run=args.dry_run, sleep=sleep,
-                    now_fn=now_fn)
+    res = exit_pass(client, now=now, path=path, wait_minutes=exit_wait(args, now), dry_run=args.dry_run,
+                    sleep=sleep, now_fn=now_fn)
     print(f"\n=== PM-MOVE exit (paper) {fmt(now)} ===")
     for n in res["notes"]:
         print(f"  {n}")
@@ -649,6 +722,145 @@ def cmd_exit(args, client=None, now=None, path: Path | None = None, runs: dict |
                ("exit", [{"run_id": run_id, **x} for x in res["exits"]])])
         print(f"Recorded {len(res['exits'])} exit(s) to {_rel(_store(path))}")
     return res
+
+
+# ---------------------------------------------------------------- forecast prep (move-forecast)
+
+def schedule(refresh: bool = True) -> tuple[pd.DataFrame, str | None]:
+    """Unplayed games with their UTC kickoff, from the nflverse schedule (and a note if the cache was used)."""
+    from nflmodel.data import load_games
+    from nflmodel.timeutil import kickoff_utc
+    note = None
+    try:
+        g = load_games(refresh=refresh)
+    except Exception as e:   # noqa: BLE001 - fall back to the cached schedule, and say so
+        if not refresh:
+            raise
+        g = load_games(refresh=False)
+        note = f"schedule refresh failed ({type(e).__name__}: {e}); cached schedule used"
+    g = g[g["result"].isna()].copy()
+
+    def kick(d, t):
+        try:
+            return kickoff_utc(d, t)
+        except ValueError:
+            return pd.NaT
+    g["kickoff_utc"] = [kick(d, t) for d, t in zip(g["gameday"], g["gametime"])]
+    return g[["game_id", "season", "week", "away_team", "home_team", "kickoff_utc"]], note
+
+
+def prep_needs(games: pd.DataFrame, runs: dict, now: pd.Timestamp,
+               lookahead_hours: float = PREP_LOOKAHEAD_HOURS) -> list[dict]:
+    """Games whose entry window is open now or opens within `lookahead_hours`, without a recorded
+    forecast that move-scan can use (latest `forecast` run of the week with own_line and margin_dist)."""
+    out = []
+    for r in games.to_dict("records"):
+        kick = r["kickoff_utc"]
+        if kick is None or pd.isna(kick):
+            continue
+        opens, closes = kick - pd.Timedelta(hours=WINDOW_HOURS[1]), kick - pd.Timedelta(hours=WINDOW_HOURS[0])
+        if opens > now + pd.Timedelta(hours=lookahead_hours) or closes < now:
+            continue
+        hit = runs.get((int(r["season"]), int(r["week"])))
+        why = None
+        if hit is None:
+            why = "no recorded forecast run for this week"
+        else:
+            rows, meta = hit
+            row = rows[rows["game_id"] == r["game_id"]]
+            own = None if row.empty or "own_line" not in row else row["own_line"].iloc[0]
+            if row.empty:
+                why = f"latest forecast run {meta.get('run_id')} does not include this game"
+            elif own is None or pd.isna(own):
+                why = f"latest forecast run {meta.get('run_id')} has no own_line (recorded before PM-MOVE)"
+            elif meta.get("dist") is None:
+                why = f"latest forecast run {meta.get('run_id')} has no margin_dist in its snapshot"
+        if why:
+            out.append({"game_id": r["game_id"], "season": int(r["season"]), "week": int(r["week"]),
+                        "kickoff_utc": fmt(kick), "window_opens_utc": fmt(opens), "reason": why})
+    return out
+
+
+def run_forecast(season: int, week: int, timeout_minutes: float = FORECAST_TIMEOUT_MINUTES) -> int | None:
+    """`python run.py forecast --season S --week W` in this checkout (free: nflverse data only, no
+    Odds API). Its output goes to ours (the task log). Exit code; None on timeout."""
+    cmd = [sys.executable, str(ROOT / "run.py"), "forecast", "--season", str(season), "--week", str(week)]
+    print(f"  running: python run.py forecast --season {season} --week {week}", flush=True)
+    try:
+        return subprocess.run(cmd, cwd=ROOT, timeout=timeout_minutes * 60).returncode
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def exit_soon(st: State, now: pd.Timestamp, minutes: float = PREP_EXIT_GUARD_MINUTES) -> dict | None:
+    """An open position whose exit is due within `minutes` (or overdue, before kickoff)."""
+    for e in sorted(st.open_positions().values(), key=lambda e: e["exit_due_utc"]):
+        if parse_utc(e["exit_due_utc"]) <= now + pd.Timedelta(minutes=minutes) and parse_utc(e["kickoff_utc"]) > now:
+            return e
+    return None
+
+
+def cmd_prep(args, now=None, path: Path | None = None, games: pd.DataFrame | None = None, runs: dict | None = None,
+             forecast_fn=run_forecast, version_fn=None, runs_fn=None) -> dict:
+    """move-forecast: before move-scan, record a forecast for any week with a game entering its entry
+    window in the next 24 h that has no usable recorded forecast. Only from committed code (otherwise
+    `forecast` would not record anyway). Never with simulated time; dry run: report only."""
+    from nflmodel import track
+    now = now or now_utc()
+    runs_fn = runs_fn or forecast_runs
+    version_fn = version_fn or track.model_version
+    note = None
+    if games is None:
+        games, note = schedule(refresh=not getattr(args, "no_refresh", False))
+    runs = runs if runs is not None else runs_fn()
+    needs = prep_needs(games, runs, now)
+    print(f"\n=== PM-MOVE forecast check {fmt(now)} ===  games whose entry window is open or opens within "
+          f"{PREP_LOOKAHEAD_HOURS:g} h")
+    if note:
+        print(f"  ! {note}")
+    if not needs:
+        print("  every such game has a recorded forecast with own_line: nothing to run")
+        return {"needs": [], "actions": []}
+    for n in needs:
+        print(f"  {n['game_id']} (window opens {n['window_opens_utc']}): {n['reason']}")
+    version = version_fn()
+    soon = exit_soon(ledger_state(path), now)
+    actions = []
+    for season, week in sorted({(n["season"], n["week"]) for n in needs}):
+        a = {"season": season, "week": week, "games": [n["game_id"] for n in needs if (n["season"], n["week"]) ==
+                                                         (season, week)]}
+        if args.dry_run:
+            a["action"] = f"dry run: would run python run.py forecast --season {season} --week {week}"
+        elif version == "unknown" or version.endswith("-modified"):
+            a["action"] = (f"skipped: model version {version} (uncommitted changes under nflmodel/ or run.py); "
+                           "a forecast would not be recorded")
+        elif soon is not None:
+            a["action"] = (f"deferred: PM-MOVE exit of {soon['game_id']} is due {soon['exit_due_utc']}; "
+                           "the next run forecasts")
+        else:
+            t0 = time.monotonic()
+            code = forecast_fn(season, week)
+            fresh = runs_fn()
+            left = [n for n in prep_needs(games, fresh, now) if (n["season"], n["week"]) == (season, week)]
+            hit = fresh.get((season, week))
+            a.update(action="ran forecast", exit_code=code, minutes=round((time.monotonic() - t0) / 60, 2),
+                     forecast_run_id=hit[1].get("run_id") if hit else None,
+                     resolved=not left, still_missing=[n["game_id"] for n in left])
+            runs = fresh
+        actions.append(a)
+        print(f"  {season} week {week}: {a['action']}" + (
+            "" if a["action"] != "ran forecast" else
+            f" (exit code {a['exit_code']}, {a['minutes']:g} min, run {a['forecast_run_id']}, "
+            f"{'resolved' if a['resolved'] else 'still missing: ' + ', '.join(a['still_missing'])})"))
+    if args.dry_run:
+        print("Dry run: nothing run, nothing recorded.")
+        return {"needs": needs, "actions": actions}
+    run_id = fmt(now_utc()).replace(":", "").replace("-", "") + "_move_prep"
+    store.append(_store(path), "prep", [{"run_id": run_id, "now_utc": fmt(now), "model_version": version,
+                                         "schedule_note": note, "needs": needs, "actions": actions}],
+                 recorded_utc=fmt(now_utc()))
+    print(f"Recorded the check to {_rel(_store(path))}")
+    return {"needs": needs, "actions": actions}
 
 
 # ---------------------------------------------------------------- settle (metrics)
@@ -680,8 +892,8 @@ def score(path: Path | None = None) -> dict:
         closed = [x for x in xs if x["status"] in ("ok", "late")]
         res = {"closed": len(closed), "missed": sum(x["status"] == "missed" for x in xs),
                "no_bid": sum(x["status"] == "no bid" for x in xs), "late": sum(x["status"] == "late" for x in xs)}
-        for var in ("maker", "taker"):
-            vals = [x[f"{var}_pnl"] for x in closed if x.get(f"{var}_pnl") is not None]
+        for var in VARIANTS:
+            vals = [x[PNL_FIELD[var]] for x in closed if x.get(PNL_FIELD[var]) is not None]
             look_n = LOOKS[1] if len(vals) >= LOOKS[1] else (LOOKS[0] if len(vals) >= LOOKS[0] else len(vals))
             m, lo, hi = _ci(vals)
             _, llo, lhi = _ci(vals[:look_n])
@@ -690,6 +902,8 @@ def score(path: Path | None = None) -> dict:
         res["fill_rate"] = res["maker"]["n"] / len(closed) if closed else None
         res["trades"] = xs
         out["arms"][arm] = res
+    out["listed"] = sorted({x["listed_fee_coefficient"] for x in st.exits.values()
+                            if x.get("listed_fee_coefficient") is not None})
     return out
 
 
@@ -699,10 +913,10 @@ def cmd_settle(args, path: Path | None = None) -> dict:
     rows = []
     for arm in ARMS:
         a = sc["arms"][arm]
-        for var in ("maker", "taker"):
+        for var in VARIANTS:
             v = a[var]
-            rows.append([arm, var, str(a["closed"]), str(v["n"]),
-                         "" if var == "taker" or a["fill_rate"] is None else f"{a['fill_rate']:.0%}",
+            rows.append([arm, VARIANT_LABEL[var], str(a["closed"]), str(v["n"]),
+                         "" if not var.startswith("maker") or a["fill_rate"] is None else f"{a['fill_rate']:.0%}",
                          pts(v["mean"]), f"{pts(v['lo'])} to {pts(v['hi'])}" if np.isfinite(v["lo"]) else "",
                          v["decision"] if arm == "model" else "(baseline: comparison only)"])
     print(f"\n=== PM-MOVE (paper): {sc['entries']} game(s) entered, {sc['open']} position(s) open ===\n")
@@ -711,12 +925,18 @@ def cmd_settle(args, path: Path | None = None) -> dict:
     m = sc["arms"]["model"]
     print(f"\nExits: {m['closed']} closed ({m['late']} late), {m['missed']} missed (kickoff passed), "
           f"{m['no_bid']} with no bid: missed and no-bid exits are excluded from the means.")
+    print(f"Fees: the protocol charges the taker fee {TAKER_FEE:g} p(1-p) (taker entry; every exit). The markets "
+          f"list feeCoefficient {', '.join(f'{x:g}' for x in sc['listed']) or 'n/a'}; '(listed)' rows use it. Until "
+          "an order preview or fill confirms the coefficient, a result counts toward going live only if it "
+          "holds in both rows (docs/EXPERIMENTS.md, PM-MOVE amendment).")
     trades = [x for x in m["trades"]]
     if trades:
         print(table([[x["game_id"], x["side"], x["status"], _f(x["exit_bid"], ".4f"),
                       _f(None if x["taker_pnl"] is None else x["taker_pnl"] * 100, "+.2f"),
+                      _f(None if x.get("taker_pnl_listed") is None else x["taker_pnl_listed"] * 100, "+.2f"),
                       ("unfilled" if not x["maker_filled"] else _f(None if x["maker_pnl"] is None
                                                                   else x["maker_pnl"] * 100, "+.2f"))]
-                     for x in trades], ["Game", "Side", "Exit", "Exit bid", "Taker (pts)", "Maker (pts)"], "lllrrr"))
+                     for x in trades], ["Game", "Side", "Exit", "Exit bid", "Taker (pts)", "Taker @listed (pts)",
+                                        "Maker (pts)"], "lllrrrr"))
     print("\nprob. pts = cents per $1 contract, net of fees. Fewer than 50 filled trades: noise, not evidence.")
     return sc

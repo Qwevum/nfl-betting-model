@@ -419,6 +419,12 @@ def limit_problems(o: Planned, s, st: LedgerState, *, placed_this_run: int) -> l
     return errs
 
 
+def preview_fees(pv: dict) -> dict:
+    """Every fee or commission field of a preview, verbatim: the evidence for which fee coefficient the
+    exchange applies to our orders (edge.fee_flag). Informational only; preview_problems decides."""
+    return {k: v for k, v in (pv or {}).items() if "fee" in k.lower() or "commission" in k.lower()}
+
+
 def preview_problems(req: dict, pv: dict) -> list[str]:
     """Differences between the request (what edge.py priced) and the exchange's preview."""
     if not pv:
@@ -674,10 +680,11 @@ def execute(env: Env, client, orders: list[Planned], run_id: str) -> list[dict]:
         if bad:
             write(env.path, "preview_mismatch", [{"run_id": run_id, "key": o.key, "problems": bad,
                                                   "preview": snapshot(pv) | {"price": _amt(pv.get("price")),
-                                                  "maker_bps": pv.get("makerCommissionsBasisPoints")}}], env.creds)
+                                                  "maker_bps": pv.get("makerCommissionsBasisPoints")},
+                                                  "preview_fees": preview_fees(pv)}], env.creds)
             env.out(f"  ABORT {label}: preview differs: {'; '.join(bad)}")
             continue
-        write(env.path, "intent", [o.intent_record(run_id)], env.creds)
+        write(env.path, "intent", [o.intent_record(run_id) | {"preview_fees": preview_fees(pv)}], env.creds)
         sent += 1
         try:
             resp = pm.create_order(client, o.request)
@@ -698,5 +705,5 @@ def execute(env: Env, client, orders: list[Planned], run_id: str) -> list[dict]:
 
 
 __all__ = ["STORE", "KILL_FILE", "LiveRefused", "Env", "order_key", "ledger_state", "plan", "limit_problems",
-           "preview_problems", "reconcile", "sync", "cancel_due", "check_loss_limits", "reset_lockouts",
+           "preview_fees", "preview_problems", "reconcile", "sync", "cancel_due", "check_loss_limits", "reset_lockouts",
            "settle", "score", "gate", "prepare", "confirm", "execute"]

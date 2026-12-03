@@ -7,13 +7,17 @@ Structure (checked against live data, 2026-12-01):
   * the market is a single instrument. Its `long: true` side is the AWAY team. Buying the home
     team = selling the instrument at the best bid (cost 1 - bid per contract);
   * a tie settles at $0.50; `/settlement` reports the LONG (away) value;
-  * price grid `orderPriceMinTickSize` (0.0025 for NFL games).
+  * price grid `orderPriceMinTickSize` (0.0025 for NFL games);
+  * `feeCoefficient` (0.11 on every NFL game market, 2026-12-03). docs.polymarket.us/fees gives 0.0695
+    for API taker trades and 0.11 as the app's tier-1 taker rate; which one applies to our fills is not
+    yet confirmed by an order preview, so the listed value is recorded and reported, not used for edges.
 
 Matching never guesses: a market is used only when away team, home team and kickoff all agree
 with a forecast row. Everything else is reported with a reason.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import pandas as pd
@@ -47,6 +51,20 @@ class GameMarket:
     tick: float
     tradable: bool
     status: str
+    fee_coefficient: float | None = None    # the market's listed `feeCoefficient` (None: absent or unreadable)
+
+
+def listed_coefficient(x) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) and 0 <= v < 1 else None
+
+
+def listed_coefficients(mk) -> list[float]:
+    """The distinct listed fee coefficients of these markets (sorted; absent ones left out)."""
+    return sorted({m.fee_coefficient for m in mk if m.fee_coefficient is not None})
 
 
 @dataclass(frozen=True)
@@ -95,7 +113,8 @@ def parse_events(events: list[dict]) -> tuple[list[GameMarket], list[Problem]]:
             continue
         tradable = bool(m.get("active")) and not m.get("closed") and \
             all(s.get("tradable", True) for s in sides)
-        out.append(GameMarket(slug, m["slug"], away, home, start_ts, tick, tradable, str(m.get("status", ""))))
+        out.append(GameMarket(slug, m["slug"], away, home, start_ts, tick, tradable, str(m.get("status", "")),
+                              listed_coefficient(m.get("feeCoefficient"))))
     return out, bad
 
 
