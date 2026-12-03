@@ -523,3 +523,98 @@ underdogs, the pattern the search fits in whichever seasons it is shown.
 **Holdout rule.** No configuration has a test excess CI entirely above 0, so none
 qualifies: **no holdout evaluation**, and 2024 through 2026 week 12 stay unread for
 PM-ROI. No settings change.
+
+## PM-MOVE: early Polymarket line toward the model, closed before kickoff (protocol written 2026-12-03, before any PM-MOVE run)
+
+**What it is.** OL1's signal applied to Polymarket US prices, as an automated **paper**
+strategy: when the early-week Polymarket price implies a line at least 4 points away
+from the model's own line, take the model's side, and close the position shortly
+before kickoff. The test is whether the price moves toward the model between entry and
+exit. **No stakes and no live orders.** PM-MOVE never calls the live trading code and
+nothing in it changes a live setting, whatever the result. Records go to their own
+hash-chained log, `logs/polymarket_move.jsonl` (checked by `verify-log`).
+
+**Inputs.**
+* **Own line:** the ratings-only margin (home minus away, `own_line`) from the latest
+  recorded `python run.py forecast` run that covers the game's week. Forecast runs
+  record `own_line` and the model's margin distribution from commit of this protocol
+  on; an older run, or a `predict` run, is not used (the game is logged as not
+  evaluated). No age limit: ratings change only weekly, and the run id and completion
+  time are stored with every observation.
+* **Polymarket price:** best bid and best ask of the game's market (LONG = away team),
+  its last trade price and cumulative contracts traded, from the public `/bbo`
+  endpoint; markets are matched to forecasts by teams and kickoff (within 90 min), never
+  guessed, and unmatched games are logged.
+
+**Polymarket-implied line.** mid = (best bid + best ask) / 2, the away team's price.
+The home team's expected payout price is 1 − mid; a tie pays 0.5 to both sides. The
+implied line is the mean margin μ at which the model's key-number margin distribution
+gives P(margin > 0) + 0.5·P(margin = 0) = 1 − mid. The distribution is the one the
+forecast uses to turn a market probability into a mean margin (`OutcomeDist`: a normal
+with the market-informed residual sd, reweighted by key-number frequencies, on integer
+margins −80…80), stored per forecast run in its snapshot's `meta.json`
+(`margin_dist`). μ is found by bisection on [−60, 60]. A price outside the range that
+reaches is clipped to the end of the range and flagged. No line is computed without
+both a bid and an ask, with a crossed or locked book, or when the market is not open.
+
+**Signal and entry.**
+* **Window:** 84 to 168 hours before kickoff, both ends included.
+* **Signal:** g = own line − Polymarket-implied line. If |g| ≥ 4.0, take the side the
+  model favors: home if g > 0, away if g < 0. 4.0 is OL1's T, fixed, not tuned.
+* **One position per game; only the EARLIEST qualifying observation counts.** Later
+  observations of the same game are logged (with their g) but never open another
+  position or replace the first.
+* **Size:** flat 1 contract. Sizing is not under test.
+* **Entry prices**, both recorded on every entry and scored side by side. "Our side's"
+  prices are the side team's: for the away team the instrument's bid and ask; for the
+  home team 1 − ask and 1 − bid.
+  * **(a) maker:** a bid posted at our side's best bid at the entry observation, no fee.
+    It counts as **filled** only if a LATER observation, up to and including the exit
+    observation, shows the price trading THROUGH our level: our side's last trade below
+    our bid with more contracts traded than at entry, or our side's best ask below our
+    bid. A trade at our level (touch) does not count. Otherwise it is **unfilled**, is
+    cancelled at the exit time and has no P&L. Observations are only taken at scheduled
+    scans and at exit, so a trade-through between them that reverts is missed: the fill
+    rate is a lower bound.
+  * **(b) taker:** buy at our side's best ask, plus the taker fee 0.0695·p·(1−p) per
+    contract (unrounded; one contract).
+
+**Exit.** Sell at our side's best bid at kickoff minus `live_cancel_minutes_before_kickoff`
+(30 min in settings now; the value in force is stored with every exit). Selling at the bid
+takes liquidity, so the same taker fee 0.0695·p·(1−p) is charged on the exit price, in
+both variants. Positions are never held into the game:
+* if the scheduled run reaches the exit late but before kickoff, the first observation
+  after the exit time is used and its lateness is stored;
+* an exit at or after kickoff is **missed**: excluded from the metric, counted and
+  reported;
+* an exit with no bid on our side is excluded the same way.
+
+**Metric** (`python -m polymarket.run move-settle`), per variant:
+* **Primary:** mean (exit value − entry cost) in probability points per contract, net of
+  fees: maker = (bid at exit − exit fee) − entry bid; taker = (bid at exit − exit fee) −
+  (ask at entry + entry fee). Maker counts filled positions only.
+* **CI:** a game-bootstrap 95% CI (one position per game; 2,000 resamples), recomputed
+  as positions close (the running CI).
+* **Also reported:** maker fill rate; the number of missed or no-bid exits; the same
+  metrics for a **no-model baseline**: the same games, entered at the same observation,
+  on a random side (the first byte of SHA-256(game_id), even = home), with the same
+  maker and taker rules.
+
+**Decision rule** (same structure as OL1-paper). Formal looks at **n = 50** and
+**n = 100** filled trades of a variant, counted in kickoff order. The running CI
+between looks is information only.
+
+| at | 95% CI of the mean | decision |
+|---|---|---|
+| n = 50 | entirely above 0 | a live version may be *proposed*, as a separate, reviewed change; paper continues |
+| n = 50 | includes 0 | continue to n = 100 |
+| n = 100 | includes 0 | retire that variant |
+| n = 100 | entirely above 0 (and not already eligible) | as at n = 50 |
+| either look | entirely below 0 | retire that variant |
+
+Nothing changes live settings either way.
+
+**Schedule.** `tools/move_task.cmd` runs `move-scan` then `move-exit` every 2 hours at
+:30 past the hour, from the main checkout. `move-exit` waits (up to 110 min) for exits
+due before the next run. Requests are paced for the measured limits: one `/events`
+request per NFL week and at most one `/bbo` request every 3.5 s.
